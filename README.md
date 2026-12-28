@@ -1,163 +1,375 @@
-# kestrel_e88 — Python-only control stack for the E88 WiFi_CAM drone
+<div align="center">
 
-This is the **canonical, consolidated** implementation for the legacy E88
-WiFi_CAM variant (`192.168.4.153`). It replaces the earlier split
-FastAPI-backend + Vite/React-frontend stack with a **single Python process**
-that serves the browser UI, the HTTP API and the drone link.
+# Kestrel E88
 
-* **No Node / npm / Vite** — the UI is built with [NiceGUI](https://nicegui.io)
-  (Python), plus one small vanilla-JS bridge (`input.js`) for browser APIs
-  that Python cannot reach (keyboard, Gamepad API, MJPEG reconnect).
-* **One UDP `Bv` consumer** — only this process talks to the drone's video
-  port; every MJPEG client (browser tabs, OpenCV, etc.) fans out from the
-  in-process `FrameHub`.
-* **Raw live video at native frame rate** — each validated JPEG frame from the
-  drone is forwarded untouched to `/mjpeg`. There is no decoding, re-encoding,
-  enhancement, or overlay on the display path, so latency and CPU use stay low
-  and the stream runs as fast as the drone sends it.
+**Python-only flight control, live raw video and safety stack for the legacy E88 WiFi_CAM drone.**
 
-## Quick start
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![NiceGUI](https://img.shields.io/badge/UI-NiceGUI-4f8ef7?style=flat-square)](https://nicegui.io/)
+[![uv](https://img.shields.io/badge/managed%20with-uv-DE5FE9?style=flat-square)](https://docs.astral.sh/uv/)
+![Raw MJPEG](https://img.shields.io/badge/video-raw%20MJPEG-16a34a?style=flat-square)
+
+![Kestrel E88 console showing raw live video, overlaid status and axis quadrants](docs/screenshot.jpg)
+
+<sub>Raw live video from a local test drone at ~60 fps, with overlaid status, axis quadrants and the control panel.</sub>
+
+</div>
+
+---
+
+**Kestrel E88** is the canonical control stack for the legacy **E88 WiFi_CAM**
+variant (`192.168.4.153`). One Python process connects to the drone over UDP,
+serves a full-screen browser console, and exposes an HTTP/WebSocket API. There
+is no Node/npm build, no AI pipeline, and no re-encoding on the live video
+path.
+
+## ✨ Highlights
+
+- **Single Python process** — [NiceGUI](https://nicegui.io) console, FastAPI
+  REST/WS API and both drone UDP links share one runtime and one port.
+- **Raw live video at native FPS** — validated JPEG frames from the drone are
+  forwarded untouched to `/mjpeg`. One UDP `Bv` consumer feeds every MJPEG
+  client through an in-process `FrameHub` with drop-oldest fan-out.
+- **Keyboard + PS4 controller** — gentle, small-room profiles; PS4 pads are
+  auto-detected and mapped with a tension-free `0.08` deadzone.
+- **Safety first** — 25 Hz control loop, watchdog failsafes, latched-throttle
+  resets, corrupt-frame rejection and protocol framing protection.
+- **Full-screen console** — raw video fills the viewport with mode, link FPS,
+  gamepad status and live axis quadrants overlaid on top.
+- **Tools included** — photo capture, MJPEG-in-AVI recording and optional
+  open-loop manoeuvre plugins.
+
+> [!NOTE]
+> The E88 WiFi_CAM firmware only supports **takeoff, land, E-stop, calibrate
+> and headless toggle**. Turtle mode, flips, altitude hold and camera tilt are
+> not part of the protocol; `/capabilities` reports the exact support matrix.
+
+## 🚀 Quick start
+
+**Prerequisites:** Python 3.11+ (developed on 3.15.3), [uv](https://docs.astral.sh/uv/),
+and a host connected to the E88's Wi-Fi access point.
 
 ```bash
+git clone git@github.com:Anu-bhav/kestrel_e88.git
 cd kestrel_e88
 
-# 1. one-time: create .venv and install the project + dev tools
+# 1. Create .venv and install the project + dev tools (pytest, httpx, ruff, ty)
 uv sync
 
-# 2. configure (optional — defaults target the legacy E88 and live video)
+# 2. Configure (optional — defaults target the legacy E88 and live video)
 cp .env.example .env
 
-# 3. run (serves UI + API on http://127.0.0.1:8000)
+# 3. Start the console, API and drone links
 uv run python -m kestrel_e88
 ```
 
-Open <http://127.0.0.1:8000> — the same port serves the UI, the REST API and
-`/mjpeg`.
+Open **<http://127.0.0.1:8000>** — the console, REST API and `/mjpeg` share the
+same port. The `.env` file at the repository root is loaded automatically;
+process environment variables take precedence.
 
-## Controls
+> [!TIP]
+> To reach the console from another device on your network, set
+> `WEB_HOST=0.0.0.0` in `.env`.
 
-### Keyboard (default — `Keyboard` mode)
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser"]
+        direction TB
+        UI["NiceGUI console<br/>video, overlays, controls"]
+        JS["input.js<br/>keyboard + Gamepad API"]
+        UI <--> JS
+    end
+
+    subgraph Core["Single Python process"]
+        direction TB
+        Web["FastAPI + NiceGUI"]
+        FC["FlightController<br/>25 Hz loop + watchdog"]
+        RC["LegacyRcProtocolAdapter"]
+        RX["VideoReceiverService<br/>UDP 8080 JPEG"]
+        Pipe["VideoPipeline + FrameHub"]
+    end
+
+    Drone["E88 WiFi_CAM<br/>192.168.4.153"]
+
+    JS -- "30 Hz snapshots" --> Web
+    Web --> FC
+    FC -- "8-byte frames at 25 Hz" --> RC
+    RC -- "UDP 8090" --> Drone
+    Drone -- "UDP 8080" --> RX
+    RX --> Pipe
+    Pipe -- "raw /mjpeg" --> UI
+```
+
+| Component | Location | Responsibility |
+|-----------|----------|----------------|
+| `FlightController` | `kestrel_e88/control/` | 25 Hz control loop, strategies, commands, watchdog failsafes |
+| `CooingdvRcModel` | `kestrel_e88/models/` | Stick model (128 centre, 50..200 safe range) and flight profiles |
+| `LegacyRcProtocolAdapter` | `kestrel_e88/protocol/legacy_rc.py` | Encodes and sends 8-byte UDP control frames |
+| `VideoReceiverService` | `kestrel_e88/services/video.py` | Single `Bv` UDP consumer, reconnects with backoff |
+| `VideoPipeline` / `FrameHub` | `kestrel_e88/services/video.py` | Validates frames, fans out raw JPEGs, feeds recorder/plugins |
+| `Settings` | `kestrel_e88/config.py` | Environment / `.env` configuration |
+| NiceGUI console + API | `kestrel_e88/web/` | Full-screen UI, REST endpoints, `/mjpeg`, `/ws` |
+
+## 🎮 Controls
+
+### Keyboard — default `Keyboard` mode
 
 | Input | Action |
 |-------|--------|
-| `W`/`↑` `S`/`↓` | pitch forward / back |
-| `A`/`←` `D`/`→` | roll left / right |
-| `Q` / `E` | yaw left / right |
-| `R` / `F` | throttle up / down (latched: value persists after release) |
-| Takeoff button | sends the takeoff flag, then holds throttle at 50 % (hover) |
-| Land / E-Stop / Calibrate | reset throttle to 0 % and neutralise sticks |
+| <kbd>W</kbd> / <kbd>↑</kbd> · <kbd>S</kbd> / <kbd>↓</kbd> | Pitch forward / back |
+| <kbd>A</kbd> / <kbd>←</kbd> · <kbd>D</kbd> / <kbd>→</kbd> | Roll left / right |
+| <kbd>Q</kbd> · <kbd>E</kbd> | Yaw left / right |
+| <kbd>R</kbd> · <kbd>F</kbd> | Throttle up / down (latched, ramps at 0.4/s) |
+| **Takeoff** button | Sends takeoff flag, then sets hover throttle to 50 % |
+| **Land** / **E-Stop** / **Calibrate** | Reset throttle to 0 % and neutralise sticks |
+| **Headless** button | Toggles headless mode |
 
-### PS4 controller (`Gamepad` mode)
+Cyclic sticks spring back to centre on release; throttle stays latched until
+you change it or a reset is triggered. Keystrokes are ignored while typing in
+an input field.
 
-Standard-Gamepad mapping, Mode-2 layout:
+### PS4 controller — `Gamepad` mode
+
+Standard Gamepad mapping, Mode-2 layout:
 
 | Stick | Axis |
 |-------|------|
-| Left X | yaw (right = +) |
-| Left Y | **throttle** (up = climb, centre = hover, down = idle) |
-| Right X | roll (right = +) |
-| Right Y | pitch (up = forward) |
+| Left stick X | Yaw (right = +) |
+| Left stick Y | **Throttle** (up = climb, centre = hover, down = idle) |
+| Right stick X | Roll (right = +) |
+| Right stick Y | Pitch (up = forward) |
 
-All four axes are analog and proportional (0.08 deadzone, rescaled). Face and
-shoulder buttons are edge-triggered, at most one command per poll, priority
-`○ E-STOP > □ land > △ takeoff > L1 calibrate > R1 headless`.
+All four axes are analog and proportional (0.08 deadzone, rescaled). Gamepad
+throttle stays linear. Buttons are edge-triggered, at most one command per
+poll, in priority order
+`○ E-STOP > □ Land > △ Takeoff > L1 Calibrate > R1 Headless`:
+
+| Button | Command |
+|--------|---------|
+| ○ Circle | E-STOP |
+| □ Square | Land |
+| △ Triangle | Takeoff |
+| L1 | Calibrate gyro |
+| R1 | Toggle headless |
+
 `Cross`, `Options`, `PS`, `Share`, `L2`, `R2` and the d-pad are intentionally
 unbound.
 
-The controller is auto-detected: as soon as the browser exposes a connected
-pad (press any button once with the page focused) the UI switches to Gamepad
-mode automatically. Selecting Keyboard manually sticks until the pad
-disconnects and reconnects. If the controller disconnects (or the window loses
-focus) while in Gamepad mode, the UI falls back to Keyboard mode after 500 ms
-and zeroes the throttle.
+The controller is **auto-detected**: press any button with the page focused
+and the console switches to Gamepad mode automatically. Selecting Keyboard
+manually sticks until the pad disconnects and reconnects. If the pad
+disconnects or the window loses focus while in Gamepad mode, the UI falls back
+to Keyboard mode after 500 ms and zeroes the throttle.
 
-### Flight profiles
+## 🎚️ Flight profiles
 
-Select `Precise` (default), `Normal` or `Aggressive` in the controls column.
-All three profiles are tuned gently for small-room flying:
+Select **Precise** (default), **Normal** or **Aggressive** under *Flight
+profile*. All three are tuned gently for small-room flying:
 
 | Profile | Accel ratio | Decel ratio | Expo | Immediate boost |
-|---------|-------------|-------------|------|-----------------|
-| Precise | 0.35 | 5.0 | 0.08 | 0.02 |
-| Normal | 0.50 | 4.0 | 0.20 | 0.04 |
-| Aggressive | 0.90 | 3.0 | 0.50 | 0.06 |
+|---------|:-----------:|:-----------:|:----:|:---------------:|
+| **Precise** *(default)* | 0.35 | 5.0 | 0.08 | 0.02 |
+| **Normal** | 0.50 | 4.0 | 0.20 | 0.04 |
+| **Aggressive** | 0.90 | 3.0 | 0.50 | 0.06 |
 
-`accel_ratio` sets keyboard ramp-up speed, `immediate_ratio` the one-shot
-first-tick kick on a key press, and `expo_factor` shapes the response curve
-(keyboard ramp and gamepad cyclic/yaw; gamepad throttle stays linear).
-`decel_ratio` is the brake / spring-back rate and is intentionally kept high
-so sticks return to centre promptly when a key is released. The keyboard
-latched throttle also ramps at 0.4 per second.
+- `accel_ratio` sets keyboard ramp-up speed.
+- `immediate_ratio` is the one-shot first-tick kick on a key press.
+- `expo_factor` shapes the response curve (keyboard ramp and gamepad
+  cyclic/yaw; gamepad throttle stays linear).
+- `decel_ratio` is the brake / spring-back rate, intentionally kept high so
+  sticks return to centre promptly on release.
 
-### UI overview
+## 🖥️ Web UI
 
-* **Full-screen live video** — the raw `/mjpeg` stream fills the main panel
-  straight from the drone's UDP feed. JPEG frames are forwarded untouched:
-  no decoding, re-encoding, or overlay is drawn into the video path.
-* **Overlaid status** — the top-left overlay shows the app title and current
-  control mode; the top-right overlay shows receiver/video link FPS and the
-  gamepad connection state.
-* **Axis indicators** — two quadrant boxes overlaid at the bottom-left show
+The console at `/` is built for a single-screen, dark cockpit layout:
+
+- **Full-screen live video** — the raw `/mjpeg` stream fills the main panel.
+  JPEG frames are forwarded untouched; no decoding, re-encoding or overlay is
+  drawn into the video path.
+- **Overlaid status** — top-left shows the app title and current control mode;
+  top-right shows receiver status, live video link FPS and gamepad state.
+- **Axis indicators** — two quadrant boxes overlaid at the bottom-left show
   live stick intent: `Move · Roll / Pitch` (WASD / right stick) and
   `Turn / Alt · Yaw / Throttle` (Q/E and R/F / left stick). A numeric axes
   readout sits at the bottom-centre.
+- **Control panel** — Keyboard/Gamepad toggle, Takeoff/Land/E-Stop,
+  Headless/Calibrate, flight profile selector, Photo and Record, plus
+  Plugins when enabled.
 
-## Safety model
+`/mjpeg` and `/stream` are interchangeable raw MJPEG endpoints and can be
+opened directly in a browser, VLC or OpenCV.
 
-* **25 Hz control loop** — the stock app cadence; one-shot flags pulse for
-  20 ticks (0.8 s), E-stop for 50 ticks (2 s).
-* **Failsafe watchdog** — if the UI stops sending axes for 0.5 s (or another
-  source for 1 s), all sticks are neutralised and the model is reset.
-* **Latched-throttle resets** on land, E-stop, calibrate, mode switch,
-  window blur / tab hide, and WebSocket disconnect.
-* **Single `Bv` guard** — starting a second video receiver raises
-  `RuntimeError`; the FrameHub fans out raw frames to any number of HTTP
-  MJPEG clients without blocking the frame pump.
-* **Corrupt-frame drop** — frames are validated with `simplejpeg`
-  (libjpeg-turbo); partial or mid-gap fragments are dropped instead of shown.
-* **Packet sanitiser** — every stick byte and the checksum are nudged past
-  the `0x66` / `0x99` framing bytes.
+## 🔌 API
 
-## Configuration
+All endpoints are served on the same origin as the console
+(`http://127.0.0.1:8000` by default).
 
-All settings come from environment variables (optionally via a `.env` file in
-this folder). See [`.env.example`](.env.example) for the full list.
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/` | NiceGUI console |
+| `GET` | `/health` | Liveness, drone type and start timestamp |
+| `GET` | `/capabilities` | Supported commands / features |
+| `GET` | `/status` | Control state, axes, video link stats, recording and plugins |
+| `GET` | `/mjpeg` | Raw live MJPEG stream |
+| `GET` | `/stream` | Alias of `/mjpeg` |
+| `POST` | `/capture/photo` | Save the latest raw frame to `captures/` |
+| `POST` | `/capture/video/start` | Start MJPEG-in-AVI recording (20 fps) |
+| `POST` | `/capture/video/stop` | Stop recording and return the filename |
+| `GET` | `/capture/status` | `{"recording": bool}` |
+| `GET` | `/plugins` | Available and running plugins (requires plugins enabled) |
+| `POST` | `/plugins/{name}/start` | Start a plugin |
+| `POST` | `/plugins/{name}/stop` | Stop a plugin |
+| `WS` | `/ws` | External control + heartbeat socket |
 
-## Development
+### WebSocket control (`/ws`)
+
+```jsonc
+// Analog sticks; also acts as the heartbeat (0.5 s failsafe for this source)
+// mode: "latched" (default; "inc" is accepted as latched) or "abs"
+{"type": "axes", "mode": "latched", "throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+
+// One-shot commands
+{"type": "takeoff"}
+{"type": "land"}
+{"type": "estop"}          // alias: "emergency_stop"
+{"type": "calibrate"}
+{"type": "toggle_headless"}
+```
+
+Disconnecting the socket resets the controls. Inputs from `/ws` are treated as
+a frontend source with a 0.5 s failsafe; plugins and other internal sources use
+the 1.0 s failsafe.
+
+## 📡 Legacy E88 protocol
+
+### Control link — UDP 8090
+
+Frames are sent at **25 Hz** in the stock app's 8-byte format:
+
+| Byte | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|:----:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Value | `0x66` | roll | pitch | throttle | yaw | flags | checksum | `0x99` |
+
+- Cyclic sticks (roll/pitch/yaw) are centred at `128` within a `50..200` safe
+  range; throttle maps upward from `128`.
+- Flag bits: `0x01` takeoff, `0x02` land, `0x04` stop, `0x10` headless,
+  `0x80` calibrate.
+- One-shot flags pulse for 20 ticks (0.8 s); E-stop pulses for 50 ticks (2 s).
+- Sanitising nudges any stick or checksum byte equal to the `0x66` / `0x99`
+  framing bytes forward by one. The checksum is the XOR of the sanitised roll,
+  pitch, throttle, yaw and flags bytes, sanitised the same way.
+
+### Video link — UDP 8080
+
+- The receiver sends the `Bv` start command to the drone's video port.
+- Incoming `TZH`-framed (or raw) JPEG chunks are reassembled and strictly
+  validated with `simplejpeg` (libjpeg-turbo).
+- Validated frames are published untouched; partial or mid-gap fragments are
+  dropped instead of shown.
+
+### E88 WiFi_CAM capabilities
+
+| Supported | Not supported by firmware |
+|-----------|---------------------------|
+| Takeoff, land, E-stop, calibrate gyro, toggle headless | Turtle mode, flips, altitude hold, camera tilt/switch, speed control |
+
+## ⚙️ Configuration
+
+Settings come from environment variables, optionally loaded from `.env` in
+the repository root. See [`.env.example`](.env.example) for a ready-to-copy
+template.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DRONE_IP` | `192.168.4.153` | Drone AP-mode address |
+| `CONTROL_PORT` | `8090` | UDP control port |
+| `VIDEO_PORT` | `8080` | UDP video port |
+| `CONTROL_RATE` | `25.0` | Control packet rate in Hz |
+| `FRONTEND_TIMEOUT_S` | `0.5` | Frontend / browser axis failsafe in seconds |
+| `CONTROL_FAILSAFE_TIMEOUT_S` | `1.0` | Failsafe for non-frontend sources, e.g. plugins (seconds) |
+| `WEB_HOST` | `127.0.0.1` | Web UI / API bind address |
+| `WEB_PORT` | `8000` | Web UI / API port |
+| `PLUGINS_ENABLED` | `false` | Enable optional open-loop manoeuvre plugins |
+| `CAPTURES_DIR` | `<repo>/captures` | Photo and video capture output directory |
+| `LOG_LEVEL` | `INFO` | Python log level |
+| `FLIGHT_LOG_CONTROLS` | `true` | Periodically log stick intent at debug level |
+| `RC_DEBUG_PACKETS` | `false` | Reserved; parsed but not currently wired to the adapter |
+
+### Plugin tuning variables
+
+| Variable | Default | Plugin |
+|----------|---------|--------|
+| `AUTOPILOT_CIRCLE_DURATION_S` | `12.0` | `CircleManeuverPlugin` |
+| `AUTOPILOT_CIRCLE_FORWARD` | `0.25` | `CircleManeuverPlugin` |
+| `AUTOPILOT_CIRCLE_YAW` | `0.15` | `CircleManeuverPlugin` |
+| `AUTOPILOT_SQUARE_LEG_S` | `2.0` | `SquareManeuverPlugin` |
+| `AUTOPILOT_SQUARE_TURN_S` | `1.0` | `SquareManeuverPlugin` |
+| `AUTOPILOT_SQUARE_SPEED` | `0.30` | `SquareManeuverPlugin` |
+| `AUTOPILOT_SQUARE_YAW_SPEED` | `0.6` | `SquareManeuverPlugin` |
+
+## 🛡️ Safety model
+
+| Guard | Behaviour |
+|-------|-----------|
+| **25 Hz control loop** | Stock app cadence; one-shot flags pulse for 20 ticks (0.8 s), E-stop for 50 ticks (2 s) |
+| **Failsafe watchdog** | Browser/UI input is neutralised after 0.5 s (other sources 1.0 s) |
+| **Abs-mode failsafe** | Falls back to latched idle; fresh gamepad input restores direct mapping |
+| **Latched-throttle resets** | Land, E-stop, calibrate, mode switch, window blur / tab hide, WebSocket disconnect |
+| **Gamepad fallback** | Disconnect or blur in Gamepad mode falls back to Keyboard after 500 ms and zeroes throttle |
+| **Single `Bv` guard** | Starting a second video receiver raises `RuntimeError` |
+| **Corrupt-frame drop** | `simplejpeg` validates every frame; partial or invalid JPEGs are dropped |
+| **Packet sanitiser** | Stick bytes and checksum are nudged past the `0x66` / `0x99` framing bytes |
+| **Plugin auto-stop** | Manual stick or button input stops any running plugin |
+
+> [!WARNING]
+> Failsafes are a safety net, not a licence to fly near people or fragile
+> things. Keep clear of the propellers while testing and prefer the **Precise**
+> profile indoors.
+
+## 🧪 Development
 
 ```bash
-# tests (no drone required)
+# Tests (no drone required)
 uv run pytest
 
-# lint
+# Lint
 uv run ruff check .
 
-# type check
+# Type check
 uv run ty check --python .venv kestrel_e88
 ```
 
-### Layout
+`uv sync` creates `.venv` from `pyproject.toml` and `uv.lock` and installs the
+dev dependency group (`pytest`, `httpx`, `ruff`, `ty`).
 
-```
-kestrel_e88/           repo root
-  pyproject.toml
-  .env.example
-  kestrel_e88/
-    config.py          Settings dataclass + .env loader
-    runtime.py         AppState (model, controller, receiver, hub, plugins)
-    models/            Stick model, profiles, video frame
-    control/           Control strategies + 25 Hz FlightController
-    protocol/          Legacy RC packet encoder + UDP MJPEG video adapter
-    services/          Video pipeline (hub / recorder / pump), Plugins
-    web/               FastAPI app + NiceGUI UI + REST/WS API + static JS/CSS
-  tests/               pytest suite (control, protocol, video, API, UI)
+### Project layout
+
+```text
+kestrel_e88/               repo root
+├── kestrel_e88/
+│   ├── config.py          Settings dataclass + .env loader
+│   ├── runtime.py         AppState (model, controller, receiver, hub, plugins)
+│   ├── models/            Stick model, control profiles, video frame
+│   ├── control/           Control strategies + 25 Hz FlightController
+│   ├── protocol/          Legacy RC packet encoder + UDP MJPEG video adapter
+│   ├── services/          Video pipeline (hub, recorder, pump), Plugins
+│   └── web/               FastAPI app, NiceGUI UI, REST/WS API, input.js, app.css
+├── tests/                 pytest suite (control, protocol, video, API, UI)
+├── docs/screenshot.jpg    Console screenshot used in this README
+├── .env.example           Configuration template
+├── pyproject.toml         Project metadata, dependencies, tool config
+├── uv.lock                Locked dependency versions
+└── README.md
 ```
 
-## Migrating from the old split stack
+## 🔄 Migrating from the old split stack
 
 The old `e88pilot/` (FastAPI backend + Vite/React frontend) is no longer part
 of this repository; it remains in the original `E88_Wifi_cam_drone_control`
-workspace for reference only. Start commands changed:
+workspace for reference only.
 
 | Old | New |
 |-----|-----|
