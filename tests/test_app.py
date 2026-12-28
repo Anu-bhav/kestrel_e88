@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from kestrel_e88.web.app import app
+
+
+@pytest.fixture
+def client(app_env: dict[str, str]) -> TestClient:
+    with TestClient(app) as client:
+        yield client
+
+
+def test_health_and_capabilities(client: TestClient) -> None:
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["drone_type"] == "e88 (wifi_cam)"
+
+    response = client.get("/capabilities")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["throttle_mode"] == "latched"
+    assert body["commands"]["flip"] is False
+
+
+def test_status_reports_receiver(client: TestClient) -> None:
+    response = client.get("/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["video"]["receiver_running"] is True
+    assert body["control"]["mode"] in {"latched", "abs"}
+
+
+def test_capture_photo_requires_frame(client: TestClient) -> None:
+    response = client.post("/capture/photo")
+    assert response.status_code == 503
+
+
+def test_capture_video_roundtrip(client: TestClient) -> None:
+    assert client.post("/capture/video/start").status_code == 200
+    assert client.get("/capture/status").json()["recording"] is True
+    assert client.post("/capture/video/stop").status_code == 200
+    assert client.post("/capture/video/stop").status_code == 409
+
+
+def test_plugins_disabled(client: TestClient) -> None:
+    assert client.get("/plugins").status_code == 404
+
+
+def test_sentinel_is_completely_removed(client: TestClient) -> None:
+    for method, path in (
+        ("GET", "/sentinel/status"),
+        ("POST", "/sentinel/start"),
+        ("POST", "/sentinel/stop"),
+        ("GET", "/sentinel/events"),
+        ("GET", "/sentinel/mjpeg"),
+    ):
+        assert client.request(method, path).status_code == 404, path
+    status = client.get("/status").json()
+    assert "sentinel" not in status
+    assert status["video"]["display"] == "raw"
+
+
+def test_websocket_control_roundtrip(client: TestClient) -> None:
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "axes", "mode": "latched", "throttle": 0.5, "yaw": 0.0, "pitch": 1.0, "roll": 0.0})
+        time.sleep(0.2)
+        status = client.get("/status").json()
+        assert status["control"]["source"] == "frontend"
+        assert status["control"]["axes"]["pitch"] == 1.0
+
+
+def test_ui_page_loads(client: TestClient) -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Kestrel E88" in response.text

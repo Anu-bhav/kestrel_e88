@@ -1,0 +1,118 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: #e5e7eb;
+}
+
+#app {
+  height: 100vh;
+}
+
+/* Keep the whole console on one screen: the video shrinks to the space left
+   by the header and axis quadrants instead of growing the page height. */
+.q-layout {
+  height: 100vh !important;
+  min-height: 0 !important;
+}
+
+.nicegui-content {
+  height: 100vh;
+  max-height: 100vh;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.nicegui-content > .nicegui-row {
+  height: 100%;
+  min-height: 0;
+  flex-wrap: nowrap;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.media-column {
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.media-column .q-img {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.media-column .q-img__image {
+  object-fit: contain !important;
+}
+
+/* Axis position indicators (roll/pitch and yaw/throttle quadrants). */
+.axis-pair {
+  display: flex;
+  gap: 2.5rem;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 0.25rem 0;
+}
+
+.axis-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.axis-box {
+  position: relative;
+  width: 120px;
+  height: 120px;
+  border: 1px solid rgba(148, 163, 184, 0.6);
+  border-radius: 2px;
+  background: rgba(15, 23, 42, 0.35);
+  overflow: hidden;
+}
+
+.axis-box::before,
+.axis-box::after {
+  content: "";
+  position: absolute;
+  background: rgba(100, 116, 139, 0.45);
+}
+
+.axis-box::before {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+}
+
+.axis-box::after {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+}
+
+.axis-dot {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #34d399;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.65);
+  transform: translate(-50%, -50%);
+}
+
+.axis-caption {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(209, 213, 219, 0.75);
+  white-space: nowrap;
+}
+
+
