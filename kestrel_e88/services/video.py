@@ -13,6 +13,7 @@ import numpy as np
 
 from kestrel_e88.models.video_frame import VideoFrame
 from kestrel_e88.protocol.legacy_video import LegacyJpegVideoProtocolAdapter
+from kestrel_e88.services.enhance import FrameEnhancer, PerformanceMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +191,23 @@ class VideoRecorder:
 
 
 class VideoPipeline:
-    """Pump raw drone JPEG frames into MJPEG clients, recorder and plugins."""
+    """Pump drone JPEGs to raw clients and an optional enhanced display stream.
+
+    Three stages mirror the real-time pipeline:
+      * FramePump receives validated frames and fans out raw JPEGs untouched
+        to ``frame_hub``, the recorder and plugins.
+      * FrameEnhancer (own thread) picks the newest raw frame from a
+        single-slot buffer, enhances it and publishes to ``enhanced_hub``.
+        If the worker lags behind, older pending frames are overwritten and
+        counted in ``skipped_total`` so the display stays fresh.
+      * MJPEG clients read from their hub on the asyncio event loop.
+
+    ``frame_hub`` is never touched by the enhancer. When enhancement is
+    disabled, fails, or has fallen back, ``enhanced_hub`` simply receives the
+    raw frames so ``/mjpeg/enhanced`` remains a working fallback.
+    """
+
+    MAX_CONSECUTIVE_FAILURES = 3
 
     def __init__(
         self,
@@ -198,20 +215,78 @@ class VideoPipeline:
         frame_hub: FrameHub,
         recorder: VideoRecorder,
         plugin_queue: queue.Queue | None = None,
+        enhanced_hub: FrameHub | None = None,
+        enhancer: FrameEnhancer | None = None,
     ) -> None:
         self.receiver = receiver
         self.frame_hub = frame_hub
         self.recorder = recorder
         self.plugin_queue = plugin_queue
+        self.enhanced_hub = enhanced_hub
+        self.enhancer = enhancer if enhanced_hub is not None else None
         self.latest_frame: bytes | None = None
         self.latest_frame_ts = 0.0
+        self.latest_enhanced_frame: bytes | None = None
+        self.latest_enhanced_ts = 0.0
+        self.monitor = PerformanceMonitor()
+        self.processed_total = 0
+        self.failed_total = 0
+        self.skipped_total = 0
+        self._enhance_fallback = False
+        self._consecutive_failures = 0
+        self._pending_frame: bytes | None = None
+        self._pending_cond = threading.Condition()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._enhance_thread: threading.Thread | None = None
+
+    @property
+    def enhancement_enabled(self) -> bool:
+        return self.enhancer is not None and self.enhanced_hub is not None
+
+    @property
+    def enhancement_active(self) -> bool:
+        return self.enhancement_enabled and not self._enhance_fallback
+
+    @property
+    def display_mode(self) -> str:
+        return "enhanced" if self.enhancement_active else "raw"
+
+    def enhancement_stats(self) -> dict[str, object]:
+        now = time.monotonic()
+        stats: dict[str, object] = {
+            "enabled": self.enhancement_enabled,
+            "active": self.enhancement_active,
+            "fallback": bool(self.enhancement_enabled and self._enhance_fallback),
+            "processed_total": self.processed_total,
+            "failed_total": self.failed_total,
+            "skipped_total": self.skipped_total,
+            "clients": (
+                self.enhanced_hub.client_count() if self.enhanced_hub is not None else 0
+            ),
+            "enhanced_frame_age_s": (
+                round(now - self.latest_enhanced_ts, 2)
+                if self.latest_enhanced_ts > 0
+                else None
+            ),
+            "settings": self.enhancer.settings.as_dict() if self.enhancer is not None else None,
+        }
+        stats.update(self.monitor.stats())
+        return stats
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self._enhance_fallback = False
+        self._consecutive_failures = 0
+        if self.enhancement_enabled and not (
+            self._enhance_thread and self._enhance_thread.is_alive()
+        ):
+            self._enhance_thread = threading.Thread(
+                target=self._enhance_loop, args=(loop,), name="FrameEnhancer", daemon=True
+            )
+            self._enhance_thread.start()
         self._thread = threading.Thread(
             target=self._run, args=(loop,), name="FramePump", daemon=True
         )
@@ -219,16 +294,33 @@ class VideoPipeline:
 
     def stop(self) -> None:
         self._stop.set()
+        with self._pending_cond:
+            self._pending_cond.notify_all()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
+        if self._enhance_thread and self._enhance_thread.is_alive():
+            self._enhance_thread.join(timeout=1.5)
 
-    def _publish(self, frame: bytes | None, loop: asyncio.AbstractEventLoop) -> None:
+    def _publish_to(
+        self, hub: FrameHub, frame: bytes | None, loop: asyncio.AbstractEventLoop
+    ) -> None:
         if loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(self.frame_hub.publish_nowait, frame)
+            loop.call_soon_threadsafe(hub.publish_nowait, frame)
         except RuntimeError:
             logger.debug("[video] frame publish skipped (loop closed)", exc_info=True)
+
+    def _publish(self, frame: bytes | None, loop: asyncio.AbstractEventLoop) -> None:
+        self._publish_to(self.frame_hub, frame, loop)
+
+    def _submit_for_enhancement(self, raw: bytes) -> None:
+        """Replace the single pending slot with the newest raw frame."""
+        with self._pending_cond:
+            if self._pending_frame is not None:
+                self.skipped_total += 1
+            self._pending_frame = raw
+            self._pending_cond.notify()
 
     def _run(self, loop: asyncio.AbstractEventLoop) -> None:
         last_frame_time = time.monotonic()
@@ -244,6 +336,8 @@ class VideoPipeline:
                         "[video] stream stalled for %.0fs — closing MJPEG clients", elapsed
                     )
                     self._publish(None, loop)
+                    if self.enhanced_hub is not None:
+                        self._publish_to(self.enhanced_hub, None, loop)
                 continue
 
             if frame is None:
@@ -251,11 +345,67 @@ class VideoPipeline:
 
             last_frame_time = time.monotonic()
             stall_warned = False
-            self.latest_frame = frame.data
+            raw = frame.data
+            self.latest_frame = raw
             self.latest_frame_ts = last_frame_time
             if self.recorder.is_recording():
-                self.recorder.feed(frame.data)
-            self._publish(frame.data, loop)
+                self.recorder.feed(raw)
+            self._publish(raw, loop)
+            if self.enhanced_hub is not None:
+                if self.enhancer is None or self._enhance_fallback:
+                    self.latest_enhanced_frame = raw
+                    self.latest_enhanced_ts = last_frame_time
+                    self._publish_to(self.enhanced_hub, raw, loop)
+                elif self.enhanced_hub.client_count() > 0:
+                    # Only spend CPU enhancing while a client is watching.
+                    self._submit_for_enhancement(raw)
             if self.plugin_queue is not None:
                 with contextlib.suppress(queue.Full):
                     self.plugin_queue.put_nowait(frame)
+
+    def _enhance_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        assert self.enhancer is not None
+        assert self.enhanced_hub is not None
+        failure_logged = False
+        while not self._stop.is_set():
+            with self._pending_cond:
+                while self._pending_frame is None and not self._stop.is_set():
+                    self._pending_cond.wait(timeout=0.25)
+                if self._stop.is_set():
+                    return
+                raw = self._pending_frame
+                self._pending_frame = None
+            if raw is None:
+                continue
+            start = time.perf_counter()
+            try:
+                enhanced = self.enhancer.enhance_jpeg(raw)
+            except Exception:
+                self.failed_total += 1
+                self._consecutive_failures += 1
+                if not failure_logged:
+                    failure_logged = True
+                    logger.exception("[video] enhancement failed; passing raw frames through")
+                if (
+                    self._consecutive_failures >= self.MAX_CONSECUTIVE_FAILURES
+                    and not self._enhance_fallback
+                ):
+                    self._enhance_fallback = True
+                    logger.warning(
+                        "[video] enhancement failed %d times in a row — "
+                        "falling back to raw display",
+                        self._consecutive_failures,
+                    )
+                # Never leave enhanced clients waiting on a fallback frame.
+                self.latest_enhanced_frame = raw
+                self.latest_enhanced_ts = time.monotonic()
+                self._publish_to(self.enhanced_hub, raw, loop)
+                continue
+            end = time.perf_counter()
+            self._consecutive_failures = 0
+            failure_logged = False
+            self.monitor.record(start, end)
+            self.processed_total += 1
+            self.latest_enhanced_frame = enhanced
+            self.latest_enhanced_ts = time.monotonic()
+            self._publish_to(self.enhanced_hub, enhanced, loop)

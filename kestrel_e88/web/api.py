@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
 from kestrel_e88.runtime import get_core
+from kestrel_e88.services.video import FrameHub
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -65,10 +66,15 @@ async def status() -> dict[str, Any]:
         },
     }
     adapter = core.receiver.protocol
+    raw_clients = core.frame_hub.client_count()
+    enhanced_hub = core.pipeline.enhanced_hub
+    enhanced_clients = enhanced_hub.client_count() if enhanced_hub is not None else 0
     video = {
         "receiver_running": core.receiver.is_running(),
         "adapter_running": bool(adapter is not None and adapter.is_running()),
-        "mjpeg_clients": core.frame_hub.client_count(),
+        "mjpeg_clients": raw_clients + enhanced_clients,
+        "mjpeg_clients_raw": raw_clients,
+        "mjpeg_clients_enhanced": enhanced_clients,
         "recording": core.recorder.is_recording(),
         "latest_frame_age_s": (
             round(now - core.pipeline.latest_frame_ts, 2)
@@ -79,7 +85,8 @@ async def status() -> dict[str, Any]:
             core.pipeline.latest_frame_ts > 0
             and now - core.pipeline.latest_frame_ts > 5.0
         ),
-        "display": "raw",
+        "display": core.pipeline.display_mode,
+        "enhancement": core.pipeline.enhancement_stats(),
         "link": adapter.get_stats() if adapter is not None else None,
     }
     return {
@@ -94,13 +101,11 @@ async def status() -> dict[str, Any]:
     }
 
 
-@router.get("/mjpeg")
-async def mjpeg_stream() -> StreamingResponse:
-    """Raw live MJPEG stream forwarded directly from the drone's UDP feed."""
-    core = get_core()
+def _mjpeg_response(hub: FrameHub) -> StreamingResponse:
+    """MJPEG multipart response fed by a FrameHub's per-client queue."""
 
     async def generate():
-        q = core.frame_hub.register()
+        q = hub.register()
         try:
             while True:
                 frame = await q.get()
@@ -108,14 +113,33 @@ async def mjpeg_stream() -> StreamingResponse:
                     break
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
         finally:
-            core.frame_hub.unregister(q)
+            hub.unregister(q)
 
     return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+@router.get("/mjpeg")
+async def mjpeg_stream() -> StreamingResponse:
+    """Raw live MJPEG stream forwarded directly from the drone's UDP feed."""
+    return _mjpeg_response(get_core().frame_hub)
 
 
 @router.get("/stream")
 async def stream_alias() -> StreamingResponse:
     return await mjpeg_stream()
+
+
+@router.get("/mjpeg/enhanced")
+async def mjpeg_enhanced_stream() -> StreamingResponse:
+    """Enhanced display stream; falls back to raw frames when unavailable."""
+    core = get_core()
+    hub = core.pipeline.enhanced_hub or core.frame_hub
+    return _mjpeg_response(hub)
+
+
+@router.get("/stream/enhanced")
+async def stream_enhanced_alias() -> StreamingResponse:
+    return await mjpeg_enhanced_stream()
 
 
 @router.post("/capture/photo")

@@ -61,7 +61,16 @@ def test_sentinel_is_completely_removed(client: TestClient) -> None:
         assert client.request(method, path).status_code == 404, path
     status = client.get("/status").json()
     assert "sentinel" not in status
-    assert status["video"]["display"] == "raw"
+    assert status["video"]["display"] == "enhanced"
+    enhancement = status["video"]["enhancement"]
+    assert enhancement["enabled"] is True
+    assert enhancement["fallback"] is False
+    assert enhancement["settings"]["quality"] == 85
+
+
+def test_enhanced_stream_routes_are_registered() -> None:
+    paths = set(app.openapi()["paths"])
+    assert {"/mjpeg", "/mjpeg/enhanced", "/stream", "/stream/enhanced"} <= paths
 
 
 def test_websocket_control_roundtrip(client: TestClient) -> None:

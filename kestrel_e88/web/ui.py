@@ -21,6 +21,8 @@ from kestrel_e88.web.input import (
 
 _ZERO_AXES: dict[str, float] = {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
 VIDEO_STALE_AFTER_S = 2.0
+RAW_FEED_URL = "/mjpeg"
+ENHANCED_FEED_URL = "/mjpeg/enhanced"
 
 
 def _axes_text(axes: dict[str, float]) -> str:
@@ -104,6 +106,7 @@ def index() -> None:
         "prev_buttons": [],
         "pending_gamepad_auto": False,
         "video_live": False,
+        "video_mode": "enhanced",
         "recording": False,
     }
     shown: dict[str, Any] = {}
@@ -132,6 +135,14 @@ def index() -> None:
         state["axes"] = dict(_ZERO_AXES)
         state["throttle"] = 0.0
         show_html(axis_indicators, _axis_pair_html(state["axes"]), "axis_pair")
+
+    def set_video_mode(mode: str) -> None:
+        """Switch the console between the enhanced and raw display streams."""
+        if mode not in {"enhanced", "raw"} or mode == state["video_mode"]:
+            return
+        state["video_mode"] = mode
+        url = ENHANCED_FEED_URL if mode == "enhanced" else RAW_FEED_URL
+        video_feed.props(f'src="{url}"')
 
     def take_photo() -> None:
         frame = core.pipeline.latest_frame
@@ -169,12 +180,14 @@ def index() -> None:
     with ui.element("div").classes("console-root"):
         with ui.element("div").classes("media-column") as media_column:
             # Simulated frame is shown until validated live frames arrive; the
-            # raw /mjpeg image then fades in on top and the placeholder hides.
+            # live /mjpeg image then fades in on top and the placeholder hides.
+            # The console defaults to the enhanced display stream; the Video
+            # toggle switches back to the untouched raw /mjpeg feed.
             ui.element("img").classes("video-placeholder").props(
                 'src="/static/fake_frame.svg" alt="" aria-hidden="true"'
             )
-            ui.element("img").classes("video-feed").props(
-                'src="/mjpeg" alt="Live drone video feed"'
+            video_feed = ui.element("img").classes("video-feed").props(
+                f'src="{ENHANCED_FEED_URL}" alt="Live drone video feed"'
             )
             with ui.element("header").classes("status-overlay"):
                 with ui.element("div").classes("status-left"):
@@ -236,6 +249,18 @@ def index() -> None:
                         on_change=lambda e: core.model.set_profile(e.value),
                     )
                     .classes("segmented profile-toggle")
+                    .props("toggle-color=transparent")
+                )
+
+            with ui.element("section").classes("panel-section"):
+                ui.label("Video").classes("section-label")
+                (
+                    ui.toggle(
+                        {"enhanced": "Enhanced", "raw": "Raw"},
+                        value="enhanced",
+                        on_change=lambda e: set_video_mode(e.value),
+                    )
+                    .classes("segmented video-toggle")
                     .props("toggle-color=transparent")
                 )
 

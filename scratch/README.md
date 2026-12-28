@@ -12,6 +12,7 @@ isolated test setup and enhancement benchmarks can be re-run later.
 | `*.py` | `fake_e88_drone.py` (UDP video test sender) and enhancement benchmarks |
 | `package.json` / `node_modules/` | `playwright-core` (git-ignored), already installed |
 | `artifacts/` | Generated screenshots and comparison images (git-ignored) |
+| `docs/enhance_*.jpg` | README comparison images written by `make_readme_images.py` |
 
 ## Running browser scripts
 
@@ -46,11 +47,13 @@ DRONE_IP=127.0.0.1 CONTROL_PORT=18090 VIDEO_PORT=18080 WEB_PORT=8001 \
   nohup .venv/bin/python -m kestrel_e88 > /tmp/kestrel_e88_test.log 2>&1 &
 ```
 
-Fake video drone (WSL, 640×480 / 60 fps / 1280×720 variants):
+Fake video drone (WSL; defaults to the real 640×480 frame in
+`scratch/fake_frame.jpg` at 25 fps — close to the real E88's ~22 fps live feed
+and 25 Hz control loop; `--fps` is capped at 30):
 
 ```bash
 nohup .venv/bin/python scratch/fake_e88_drone.py \
-  --video-port 18080 --image /tmp/kestrel_test_frame.jpg --fps 60 > /tmp/fake_e88.log 2>&1 &
+  --video-port 18080 --fps 25 > /tmp/fake_e88.log 2>&1 &
 ```
 
 Run the Playwright checks **sequentially, never in parallel** — they share the
@@ -60,7 +63,8 @@ same backend control state / input mode.
 
 | Script | Purpose |
 |--------|---------|
-| `kestrel_ui_check.js` | Main UI check on `:8001` (raw/live feed, status pills, axis quadrants, keyboard axes, drawer, Photo, errors) |
+| `kestrel_ui_check.js` | Main UI check on `:8001` (enhanced default feed, Raw/Enhanced toggle, status pills, axis quadrants, keyboard axes, drawer, Photo, errors) |
+| `video_mode_check.js` | Focused enhanced-default and Video toggle check (desktop + phone-landscape drawer scroll, reload default, raw endpoint sanity) |
 | `kestrel_e2e.js` | Injected PS4 gamepad end-to-end check on `:8001` |
 | `standby_desktop.js` | Standby-frame check at 2560/1920/phone-landscape when no drone is streaming |
 | `live_check.js` / `fallback_check.js` | Live-feed layout fit and stall/fallback behaviour |
@@ -71,9 +75,40 @@ same backend control state / input mode.
 | `capture_readme.js`, `capture_readme_43.js`, `capture_readme_final.js` | Capture README screenshots from `:8000` (`capture_readme_final.js` → 1600×900 hero) |
 | `ps4_e2e.js` | Legacy `e88pilot` PS4 check (not used by `kestrel_e88`) |
 | `fake_e88_drone.py` | Minimal localhost E88 video sender for isolated testing |
-| `bench_enhance.py` | Round 1 enhancement benchmark (decode/denoise/CLAHE/USM/encode, PNG visuals) |
-| `bench_finalists.py` | Round 2 benchmark of finalist enhancement settings |
+| `capture_live_frames.py` | Saves consecutive validated `/mjpeg` frames from a running server into `/tmp/kestrel_bench/live_raw/frame_*.jpg` (`base_url`, `out_dir`, `count`) |
+| `bench_live_defaults.py` | **Primary live benchmark** — production `FrameEnhancer` on 45 frames of `live_raw` (default, old-defaults replica, CLAHE/bilateral/no-coring/edge/upscale/chroma/contrast/detail sweeps), component microbenchmarks and encode sizes; renders frames to `/tmp/kestrel_bench/final/` |
+| `experiment_enhance.py` | Shared metric regions/helpers + first coring-chain experiments (writes `/tmp/kestrel_bench/exp3`) |
+| `experiment_enhance2.py` … `experiment_enhance6.py` | Recorded tuning rounds on the same 45 live frames: 8-bit vs 16-bit CLAHE and coring sweep (`exp4`), base/detail finalists (`exp5`), structure-masked CLAHE (`exp6`), finalist parameter sweeps (`exp7`), Gaussian vs bilateral base (`exp8`) |
+| `live_enhance_search.py` | Early superseded search over the 45-frame sample (kept for history) |
+| `make_sheet.py` | Contact-sheet renderer for experiment frames (`EXP_DIR`, modes full/wall/wood/pipe) |
+| `bench_enhance.py` | Historical round-1 benchmark on the 89-frame `/tmp/kestrel_bench/stream.bin` capture (decode/denoise/CLAHE/USM/encode, PNG visuals) |
+| `bench_finalists.py` | Historical round-2 finalists benchmark on `stream.bin` |
+| `bench_pipeline.py` | Earlier production `FrameEnhancer` benchmark on `stream.bin` — superseded by `bench_live_defaults.py` |
+| `bench_scale.py` | OpenCV thread-count scaling and synthetic 1024×768 / 1280×720 headroom (`stream.bin`) |
+| `bench_stream.py` | Live raw vs enhanced MJPEG fps/bytes/status check against a running server (`base_url`, `seconds`) |
+| `make_readme_images.py` | Builds `docs/enhance_raw.jpg`, `docs/enhance_default.jpg`, `docs/enhance_options.jpg` from the real live frames in `live_raw` |
 
-`bench_*.py` expect `/tmp/kestrel_bench/stream.bin` (a short capture of
-`/mjpeg` split on MJPEG boundaries) and write visual comparisons under
-`/tmp/kestrel_bench/vis*`.
+`bench_live_defaults.py`, `live_enhance_search.py`, `experiment_enhance*.py`,
+`make_sheet.py` and `make_readme_images.py` read the 133-frame real capture in
+`/tmp/kestrel_bench/live_raw/frame_*.jpg` (refresh it with
+`capture_live_frames.py` while the drone is streaming); experiment renders go
+to `/tmp/kestrel_bench/exp*` and `/tmp/kestrel_bench/final/`. The earlier
+`bench_enhance.py`, `bench_finalists.py`, `bench_pipeline.py` and
+`bench_scale.py` expect the older 89-frame capture
+`/tmp/kestrel_bench/stream.bin` and write visuals under
+`/tmp/kestrel_bench/vis*`. Run from the repo root with `.venv/bin/python`.
+
+For realistic enhanced-stream checks, launch the isolated server and fake
+drone as above, then run:
+
+```powershell
+# from scratch\artifacts (Windows):
+node ..\kestrel_ui_check.js
+node ..\video_mode_check.js
+node ..\kestrel_e2e.js
+```
+
+```bash
+# from the repo root (WSL):
+.venv/bin/python scratch/bench_stream.py http://127.0.0.1:8001 5
+```

@@ -3,10 +3,55 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _TRUE = {"1", "true", "yes", "on"}
+DENOISE_MODES = ("gaussian", "bilateral", "none")
+
+
+@dataclass(frozen=True)
+class EnhancementSettings:
+    """Tuning for the optional enhanced display stream (raw is never altered).
+
+    Defaults were chosen from multi-frame live evaluation on real 640x480 /
+    ~22 fps E88 captures. Luma is split into a smooth Gaussian base and a
+    detail layer; soft coring removes sensor/JPEG grain from the detail layer
+    before it is boosted (a noise-cored unsharp mask). Chroma is lightly
+    smoothed and contrast is lifted slightly. CLAHE stays implemented but is
+    disabled by default: every enabled clip level amplified flat-wall grain
+    and tile banding on the live feed. Upscaling and extra colour/edge stages
+    stay off unless enabled explicitly.
+    """
+
+    enabled: bool = True
+    quality: int = 85
+    denoise: str = "gaussian"
+    clahe_clip: float = 0.0
+    usm_radius: float = 1.6
+    usm_amount: float = 0.20
+    usm_threshold: int = 2
+    chroma_sigma: float = 2.0
+    contrast_gain: float = 1.04
+    edge_amount: float = 0.0
+    color_gain: float = 1.0
+    scale: float = 1.0
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "enabled": self.enabled,
+            "quality": self.quality,
+            "denoise": self.denoise,
+            "clahe_clip": self.clahe_clip,
+            "usm_radius": self.usm_radius,
+            "usm_amount": self.usm_amount,
+            "usm_threshold": self.usm_threshold,
+            "chroma_sigma": self.chroma_sigma,
+            "contrast_gain": self.contrast_gain,
+            "edge_amount": self.edge_amount,
+            "color_gain": self.color_gain,
+            "scale": self.scale,
+        }
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -69,10 +114,14 @@ class Settings:
     captures_dir: Path = Path("captures")
     web_host: str = "127.0.0.1"
     web_port: int = 8000
+    enhancement: EnhancementSettings = field(default_factory=EnhancementSettings)
 
     @classmethod
     def load(cls) -> Settings:
         _load_dotenv(_project_root() / ".env")
+        denoise = os.getenv("ENHANCE_DENOISE", "gaussian").strip().lower()
+        if denoise not in DENOISE_MODES:
+            denoise = "gaussian"
         return cls(
             drone_ip=os.getenv("DRONE_IP", "192.168.4.153"),
             control_port=_env_int("CONTROL_PORT", 8090, 1, 65535),
@@ -87,4 +136,18 @@ class Settings:
             captures_dir=Path(os.getenv("CAPTURES_DIR", str(_project_root() / "captures"))),
             web_host=os.getenv("WEB_HOST", "127.0.0.1"),
             web_port=_env_int("WEB_PORT", 8000, 1, 65535),
+            enhancement=EnhancementSettings(
+                enabled=_env_bool("ENHANCE_ENABLED", True),
+                quality=_env_int("ENHANCE_QUALITY", 85, 60, 95),
+                denoise=denoise,
+                clahe_clip=_env_float("ENHANCE_CLAHE_CLIP", 0.0, 0.0, 8.0),
+                usm_radius=_env_float("ENHANCE_USM_RADIUS", 1.6, 0.3, 5.0),
+                usm_amount=_env_float("ENHANCE_USM_AMOUNT", 0.20, 0.0, 2.0),
+                usm_threshold=_env_int("ENHANCE_USM_THRESHOLD", 2, 0, 30),
+                chroma_sigma=_env_float("ENHANCE_CHROMA_SIGMA", 2.0, 0.0, 6.0),
+                contrast_gain=_env_float("ENHANCE_CONTRAST_GAIN", 1.04, 0.8, 1.3),
+                edge_amount=_env_float("ENHANCE_EDGE_AMOUNT", 0.0, 0.0, 1.5),
+                color_gain=_env_float("ENHANCE_COLOR_GAIN", 1.0, 0.5, 1.6),
+                scale=_env_float("ENHANCE_SCALE", 1.0, 1.0, 2.0),
+            ),
         )

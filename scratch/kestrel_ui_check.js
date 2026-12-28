@@ -1,5 +1,6 @@
-/* UI verification for the raw-feed Kestrel E88 page (no Sentinel).
- * Full-screen video display with quadrant indicators overlay.
+/* UI verification for the Kestrel E88 page (no Sentinel).
+ * Full-screen enhanced video display by default with quadrant indicators
+ * overlay; the drawer's Video toggle switches between Enhanced and Raw.
  */
 const { chromium } = require('playwright-core');
 
@@ -60,10 +61,13 @@ async function dotRel(page, index) {
   await page.getByText('Kestrel E88', { exact: true }).first().waitFor({ timeout: 20000 });
   await page.waitForFunction(() => typeof window.e88Snapshot === 'function', null, { timeout: 15000 });
 
-  // ---- Raw live feed full-screen ----
-  const img = page.locator('img[src="/mjpeg"]').first();
+  // ---- Enhanced live feed is the default view, full-screen ----
+  const img = page.locator('img.video-feed').first();
+  const initialSrc = await img.getAttribute('src');
+  check('default video feed is the enhanced stream', initialSrc === '/mjpeg/enhanced', initialSrc);
   const feedInfo = await waitFor(async () => {
     const info = await img.evaluate((i) => ({
+      src: i.getAttribute('src'),
       complete: i.complete,
       naturalWidth: i.naturalWidth,
       naturalHeight: i.naturalHeight,
@@ -71,8 +75,9 @@ async function dotRel(page, index) {
       clientHeight: i.clientHeight,
     }));
     return info.naturalWidth > 100 && info.naturalHeight > 50 ? info : null;
-  }, 20000, 'raw mjpeg frame');
-  check('single video image element displays JPEG frames', feedInfo.naturalWidth > 100, JSON.stringify(feedInfo));
+  }, 20000, 'enhanced mjpeg frame');
+  check('single video image element displays enhanced JPEG frames',
+    feedInfo.src === '/mjpeg/enhanced' && feedInfo.naturalWidth > 100, JSON.stringify(feedInfo));
 
   // Wait for the 0.2 s status timer to notice live frames and populate pills,
   // then for the standby frame -> live feed fade to finish.
@@ -87,7 +92,7 @@ async function dotRel(page, index) {
   // Full-screen: video fills available container
   const layout = await page.evaluate(() => {
     const body = document.body;
-    const img = document.querySelector('img[src="/mjpeg"]');
+    const img = document.querySelector('img.video-feed');
     const imgStyle = img ? getComputedStyle(img) : null;
     return {
       bodyHeight: body.scrollHeight,
@@ -115,7 +120,7 @@ async function dotRel(page, index) {
       feedFit: getComputedStyle(feed).objectFit,
     };
   });
-  check('live video hides the standby frame and shows full-bleed raw feed on desktop',
+  check('live video hides the standby frame and shows full-bleed enhanced feed on desktop',
     liveState.live && liveState.placeholderOpacity === '0' && liveState.feedOpacity === '1' &&
     liveState.placeholderSrc === '/static/fake_frame.svg' && liveState.feedFit === 'cover',
     JSON.stringify(liveState));
@@ -129,9 +134,20 @@ async function dotRel(page, index) {
 
   // ---- Sentinel removed ----
   check('no Sentinel text in page', (await page.locator('text=Sentinel').count()) === 0);
-  const st = await getStatus();
-  check('status shows raw display with high FPS', st.video.display === 'raw' && st.video.link.fps >= 55,
+  const st = await waitFor(async () => {
+    const s = await getStatus();
+    const e = s.video.enhancement;
+    return e.active && e.processed_total > 0 && e.processing_ms > 0 ? s : null;
+  }, 5000, 'enhancement stats');
+  // The fake drone streams 25 fps to match the real E88 (~22 fps live, 25 Hz control).
+  check('status shows enhanced display with live FPS',
+    st.video.display === 'enhanced' && st.video.link.fps >= 20 &&
+    st.video.enhancement.fallback === false && st.video.mjpeg_clients_enhanced >= 1,
     JSON.stringify(st.video));
+  check('enhancement reports processing ms, p95 and fps',
+    st.video.enhancement.p95_ms > 0 && st.video.enhancement.processing_fps >= 20 &&
+    st.video.enhancement.samples > 0,
+    JSON.stringify(st.video.enhancement));
 
   // ---- Axis quadrants visible on screen ----
   const boxes = await page.locator('.axis-box').count();
@@ -199,11 +215,41 @@ async function dotRel(page, index) {
       labels,
     };
   });
-  const wanted = ['Takeoff', 'Land', 'E-STOP', 'Headless', 'Calibrate', 'Photo', 'Record'];
+  const wanted = ['Takeoff', 'Land', 'E-STOP', 'Headless', 'Calibrate', 'Photo', 'Record', 'Enhanced', 'Raw'];
   const upper = drawer.labels.map((t) => t.toUpperCase());
-  check('edge handle opens controls drawer with all flight actions',
+  check('edge handle opens controls drawer with all flight actions and video toggle',
     !drawer.inert && drawer.inViewport && drawer.expanded === 'true' &&
     wanted.every((w) => upper.includes(w.toUpperCase())), JSON.stringify(drawer));
+
+  // ---- Video toggle: Raw switches the feed src, Enhanced restores default ----
+  await page.locator('#controls-panel button:has-text("Raw")').first().click();
+  await waitFor(async () => {
+    const info = await page.evaluate(() => {
+      const feed = document.querySelector('.video-feed');
+      return { src: feed.getAttribute('src'), nw: feed.naturalWidth, nh: feed.naturalHeight };
+    });
+    return info.src === '/mjpeg' && info.nw > 100 && info.nh > 50 ? info : null;
+  }, 10000, 'raw feed after toggle');
+  const rawState = await getStatus();
+  check('Raw toggle switches the console image to untouched /mjpeg',
+    rawState.video.mjpeg_clients_raw >= 1 && rawState.video.link.fps >= 20,
+    JSON.stringify({ raw: rawState.video.mjpeg_clients_raw, fps: rawState.video.link.fps }));
+
+  await page.locator('#controls-panel button:has-text("Enhanced")').first().click();
+  await waitFor(async () => {
+    const info = await page.evaluate(() => {
+      const feed = document.querySelector('.video-feed');
+      return { src: feed.getAttribute('src'), nw: feed.naturalWidth, nh: feed.naturalHeight };
+    });
+    return info.src === '/mjpeg/enhanced' && info.nw > 100 && info.nh > 50 ? info : null;
+  }, 10000, 'enhanced feed after toggle');
+  const enhancedAgain = await waitFor(async () => {
+    const s = await getStatus();
+    return s.video.mjpeg_clients_enhanced >= 1 ? s : null;
+  }, 5000, 'enhanced client back');
+  check('Enhanced toggle switches the console image back to /mjpeg/enhanced',
+    enhancedAgain.video.display === 'enhanced' && enhancedAgain.video.enhancement.active === true,
+    JSON.stringify(enhancedAgain.video));
 
   await page.locator('#controls-panel button:has-text("Photo")').first().click();
   await page.getByText(/Saved photo_\d{8}_\d{6}\.jpg/).first().waitFor({ timeout: 5000 });

@@ -14,6 +14,7 @@ from kestrel_e88.config import Settings
 from kestrel_e88.control.flight_controller import FlightController
 from kestrel_e88.models.cooingdv_rc import CooingdvRcModel
 from kestrel_e88.protocol.legacy_rc import LegacyRcProtocolAdapter
+from kestrel_e88.services.enhance import FrameEnhancer
 from kestrel_e88.services.plugins import PLUGIN_REGISTRY, PluginManager
 from kestrel_e88.services.video import FrameHub, VideoPipeline, VideoReceiverService, VideoRecorder
 
@@ -67,6 +68,7 @@ def build_core(settings: Settings) -> AppState:
     )
     receiver = VideoReceiverService(settings.drone_ip, settings.control_port, settings.video_port)
     frame_hub = FrameHub()
+    enhanced_hub = FrameHub()
     recorder = VideoRecorder(settings.captures_dir)
     plugin_queue: queue.Queue | None = None
     plugins: PluginManager | None = None
@@ -74,7 +76,15 @@ def build_core(settings: Settings) -> AppState:
         plugin_queue = queue.Queue(maxsize=100)
         overlay_queue: queue.Queue = queue.Queue(maxsize=100)
         plugins = PluginManager(controller, plugin_queue, overlay_queue, PLUGIN_REGISTRY)
-    pipeline = VideoPipeline(receiver, frame_hub, recorder, plugin_queue=plugin_queue)
+    enhancer = FrameEnhancer(settings.enhancement) if settings.enhancement.enabled else None
+    pipeline = VideoPipeline(
+        receiver,
+        frame_hub,
+        recorder,
+        plugin_queue=plugin_queue,
+        enhanced_hub=enhanced_hub,
+        enhancer=enhancer,
+    )
     return AppState(
         settings=settings,
         model=model,
