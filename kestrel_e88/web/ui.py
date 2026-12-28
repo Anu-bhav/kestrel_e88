@@ -106,7 +106,7 @@ def index() -> None:
         "prev_buttons": [],
         "pending_gamepad_auto": False,
         "video_live": False,
-        "video_mode": "enhanced",
+        "video_mode": "raw",
         "recording": False,
     }
     shown: dict[str, Any] = {}
@@ -181,13 +181,13 @@ def index() -> None:
         with ui.element("div").classes("media-column") as media_column:
             # Simulated frame is shown until validated live frames arrive; the
             # live /mjpeg image then fades in on top and the placeholder hides.
-            # The console defaults to the enhanced display stream; the Video
-            # toggle switches back to the untouched raw /mjpeg feed.
+            # The console defaults to the untouched raw /mjpeg feed; the Video
+            # toggle can switch to the opt-in enhanced /mjpeg/enhanced stream.
             ui.element("img").classes("video-placeholder").props(
                 'src="/static/fake_frame.svg" alt="" aria-hidden="true"'
             )
             video_feed = ui.element("img").classes("video-feed").props(
-                f'src="{ENHANCED_FEED_URL}" alt="Live drone video feed"'
+                f'src="{RAW_FEED_URL}" alt="Live drone video feed"'
             )
             with ui.element("header").classes("status-overlay"):
                 with ui.element("div").classes("status-left"):
@@ -256,8 +256,8 @@ def index() -> None:
                 ui.label("Video").classes("section-label")
                 (
                     ui.toggle(
-                        {"enhanced": "Enhanced", "raw": "Raw"},
-                        value="enhanced",
+                        {"raw": "Raw", "enhanced": "Enhanced"},
+                        value="raw",
                         on_change=lambda e: set_video_mode(e.value),
                     )
                     .classes("segmented video-toggle")

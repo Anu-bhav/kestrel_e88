@@ -63,8 +63,8 @@ same backend control state / input mode.
 
 | Script | Purpose |
 |--------|---------|
-| `kestrel_ui_check.js` | Main UI check on `:8001` (enhanced default feed, Raw/Enhanced toggle, status pills, axis quadrants, keyboard axes, drawer, Photo, errors) |
-| `video_mode_check.js` | Focused enhanced-default and Video toggle check (desktop + phone-landscape drawer scroll, reload default, raw endpoint sanity) |
+| `kestrel_ui_check.js` | Main UI check on `:8001` (raw default feed, Raw/Enhanced toggle, status pills, axis quadrants, keyboard axes, drawer, Photo, errors) |
+| `video_mode_check.js` | Focused raw-default and Video toggle check (lazy enhancement while raw, Enhanced opt-in stats, desktop + phone-landscape drawer scroll, reload keeps raw, raw endpoint sanity) |
 | `kestrel_e2e.js` | Injected PS4 gamepad end-to-end check on `:8001` |
 | `standby_desktop.js` | Standby-frame check at 2560/1920/phone-landscape when no drone is streaming |
 | `live_check.js` / `fallback_check.js` | Live-feed layout fit and stall/fallback behaviour |
@@ -98,7 +98,7 @@ to `/tmp/kestrel_bench/exp*` and `/tmp/kestrel_bench/final/`. The earlier
 `/tmp/kestrel_bench/stream.bin` and write visuals under
 `/tmp/kestrel_bench/vis*`. Run from the repo root with `.venv/bin/python`.
 
-For realistic enhanced-stream checks, launch the isolated server and fake
+For realistic video-path checks, launch the isolated server and fake
 drone as above, then run:
 
 ```powershell

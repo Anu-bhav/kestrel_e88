@@ -10,9 +10,9 @@
 [![uv](https://img.shields.io/badge/managed%20with-uv-DE5FE9?style=flat-square)](https://docs.astral.sh/uv/)
 ![Video](https://img.shields.io/badge/video-raw%20%2B%20enhanced-16a34a?style=flat-square)
 
-![Kestrel E88 console showing live enhanced drone video with top-centred axis readout, bottom-centred quadrants and the side-tucked controls handle](docs/screenshot.jpg)
+![Kestrel E88 console showing live raw drone video with top-centred axis readout, bottom-centred quadrants and the side-tucked controls handle](docs/screenshot.jpg)
 
-<sub>Actual screenshot from a connected E88 WiFi_CAM (~22 fps, 16:9 desktop layout): enhanced live video (the default console view), overlaid status, top-centred T/Y/P/R readout, bottom-centred axis quadrants and the side-tucked Controls handle. The drawer's Video toggle switches to untouched Raw.</sub>
+<sub>Actual screenshot from a connected E88 WiFi_CAM (~22 fps, 16:9 desktop layout): untouched raw live video (the default console view, `/mjpeg`), overlaid status, top-centred T/Y/P/R readout, bottom-centred axis quadrants and the side-tucked Controls handle. The drawer's Video toggle switches to the opt-in Enhanced display stream.</sub>
 
 </div>
 
@@ -22,24 +22,26 @@
 variant (`192.168.4.153`). One Python process connects to the drone over UDP,
 serves a full-screen browser console, and exposes an HTTP/WebSocket API. There
 is no Node/npm build and no AI pipeline. Two video paths leave the same UDP
-stream: the drone's raw JPEGs are forwarded byte-for-byte on `/mjpeg`, while a
-separate enhanced display stream on `/mjpeg/enhanced` (the default console
-view) removes flat-wall grain and gently sharpens real texture without
-dropping the native ~22 fps cadence.
+stream: the drone's raw JPEGs are forwarded byte-for-byte on `/mjpeg` and are
+the **default console view**, while a separate opt-in enhanced display stream
+on `/mjpeg/enhanced` (selectable via the drawer's Video toggle) runs luma
+base/detail coring and chroma cleanup without dropping the native ~22 fps
+cadence.
 
 ## ✨ Highlights
 
 - **Single Python process** — [NiceGUI](https://nicegui.io) console, FastAPI
   REST/WS API and both drone UDP links share one runtime and one port.
-- **Raw live video at native FPS** — validated JPEG frames from the drone are
-  forwarded untouched to `/mjpeg` and `/stream`. One UDP `Bv` consumer feeds
-  every MJPEG client through an in-process `FrameHub` with drop-oldest fan-out.
-- **Enhanced display by default** — the console plays `/mjpeg/enhanced`:
-  smooth luma base + detail split → soft noise coring → detail boost →
-  light chroma cleanup → accurate JPEG encode, on a dedicated worker thread
-  with a single-slot latest-frame buffer (~3 ms per frame on the development
-  host). Toggle **Enhanced / Raw** in the drawer; the raw path is never
-  touched by the enhancer.
+- **Raw live video by default at native FPS** — validated JPEG frames from the
+  drone are forwarded untouched to `/mjpeg` and `/stream` (the console's
+  default view). One UDP `Bv` consumer feeds every MJPEG client through an
+  in-process `FrameHub` with drop-oldest fan-out.
+- **Opt-in enhanced display** — the drawer's **Video** toggle can switch the
+  console to `/mjpeg/enhanced`: smooth luma base + detail split → soft noise
+  coring → detail boost → light chroma cleanup → accurate JPEG encode, on a
+  dedicated worker thread with a single-slot latest-frame buffer (~3 ms per
+  frame on the development host, and zero CPU while nobody watches it). The
+  raw path is never touched by the enhancer.
 - **Keyboard + PS4 controller** — gentle, small-room profiles; PS4 pads are
   auto-detected and mapped with a tension-free `0.08` deadzone.
 - **Safety first** — 25 Hz control loop, watchdog failsafes, latched-throttle
@@ -89,7 +91,7 @@ process environment variables take precedence.
 flowchart LR
     subgraph Browser["Browser"]
         direction TB
-        UI["NiceGUI console<br/>enhanced feed by default<br/>raw toggle in drawer"]
+        UI["NiceGUI console<br/>raw feed by default<br/>enhanced toggle in drawer"]
         JS["input.js + console.js<br/>keyboard, Gamepad API, drawer"]
         UI <--> JS
     end
@@ -113,9 +115,9 @@ flowchart LR
     RC -- "UDP 8090" --> Drone
     Drone -- "UDP 8080" --> RX
     RX --> Pipe
-    Pipe -- "raw /mjpeg (raw toggle)" --> UI
+    Pipe -- "raw /mjpeg (default)" --> UI
     Pipe -- "newest raw frame" --> Enh
-    Enh -- "enhanced /mjpeg/enhanced (default)" --> EnhHub
+    Enh -- "enhanced /mjpeg/enhanced (opt-in)" --> EnhHub
     EnhHub --> UI
 ```
 
@@ -136,8 +138,14 @@ Kestrel E88 serves two video paths from the same validated UDP stream:
 
 | Path | Endpoint(s) | What it is |
 |------|-------------|------------|
-| **Raw** | `/mjpeg`, `/stream` | Drone JPEGs forwarded byte-for-byte; no decode or re-encode. Selectable in the console's **Video** toggle and the reference path for judging obstacles and distances. |
-| **Enhanced** *(default console view)* | `/mjpeg/enhanced`, `/stream/enhanced` | Separate display stream: luma base/detail split → soft noise coring → detail boost → light chroma cleanup → accurate JPEG encode. Falls back to raw frames automatically if enhancement is disabled or fails. |
+| **Raw** *(default console view)* | `/mjpeg`, `/stream` | Drone JPEGs forwarded byte-for-byte; no decode or re-encode. The reference path for judging obstacles and distances. |
+| **Enhanced** *(opt-in via the drawer's Video toggle)* | `/mjpeg/enhanced`, `/stream/enhanced` | Separate display stream: luma base/detail split → soft noise coring → detail boost → light chroma cleanup → accurate JPEG encode. Falls back to raw frames automatically if enhancement is disabled or fails. |
+
+> **Raw is the default console view.** In side-by-side live viewing the tuned
+> enhanced output still showed residual grain on flat walls compared with the
+> untouched feed, so raw stays the default. The enhanced stream remains
+> available as **Video → Enhanced**; its chain, live evaluation and rationale
+> are kept below for reference.
 
 ### Enhancement chain
 
@@ -151,16 +159,16 @@ Kestrel E88 serves two video paths from the same validated UDP stream:
 8. **Optional stages (off by default)** — second fine-detail unsharp pass (`ENHANCE_EDGE_AMOUNT`, radius `0.6`), cubic upscaling (`ENHANCE_SCALE`).
 9. **Encode** — `simplejpeg` JPEG quality `85`, 4:2:0 chroma, accurate IDCT (`fastdct=False`).
 
-| Before — raw `/mjpeg` | After — default enhanced `/mjpeg/enhanced` |
+| Before — raw `/mjpeg` (console default) | After — opt-in enhanced `/mjpeg/enhanced` |
 |:---:|:---:|
 | ![Raw 640x480 frame from the E88 feed](docs/enhance_raw.jpg) | ![Enhanced 640x480 frame with the default settings](docs/enhance_default.jpg) |
 | Raw JPEG · 22,984 B · wall temporal noise 1.12 · wall spatial noise 1.72 | Enhanced · 28,617 B · wall temporal noise 1.08 · wall spatial noise 1.46 |
 
-<sub>Actual 640×480 frame (frame 60 of a 133-frame live capture from the E88 feed, not upscaled) processed with the production defaults. The wall grain is lower than raw while wood texture is crisper (wood Laplacian variance 54 → 78 across 45 live frames); the full live evaluation is below. The enhanced view is a display aid, not a substitute for the raw feed when judging obstacles or distances — switch the console to **Raw** or open `/mjpeg` for that.</sub>
+<sub>Actual 640×480 frame (frame 60 of a 133-frame live capture from the E88 feed, not upscaled) processed with the production defaults. The wall grain is lower than raw while wood texture is crisper (wood Laplacian variance 54 → 78 across 45 live frames); the full live evaluation is below. The enhanced view is a display aid, not a substitute for the raw feed when judging obstacles or distances — the console defaults to **Raw** (`/mjpeg`), and enhanced is opt-in via **Video → Enhanced**.</sub>
 
 ![Comparison of the raw frame and enhancement alternatives](docs/enhance_options.jpg)
 
-<sub>Live 45-frame evaluation on the same real 640×480 scene; tiles show frame 60 downscaled to 320×240 for this README. **Enhanced — default (chosen)** cuts flat-wall noise below raw (temporal 1.08 vs 1.12, spatial 1.46 vs 1.72, chroma 1.08 vs 1.23) while wood Laplacian variance rises 54 → 78 with no halos (edge gradient 47 → 55). **Old defaults (rejected)**: bilateral + CLAHE 2.0 + USM 0.55 + q82 more than doubled wall temporal noise (2.80), inflated wall spatial noise (2.44) and produced halos (edge gradient 107). **CLAHE 1.5 (rejected)** still pushed wall temporal noise to 2.32 even on the cleaner base. **No coring** kept grain (1.38). **Bilateral base** is slower (4.2 ms) and softer on wood (74). **Second-stage edge 0.3** raises wood detail to 95 but looks crunchier (off by default). **Upscale 1.5×** grows frames to 960×720 and streams to 55 KB without adding detail. **Chroma cleanup off** brings colour noise back (chroma std 1.35).</sub>
+<sub>Live 45-frame evaluation on the same real 640×480 scene; tiles show frame 60 downscaled to 320×240 for this README. **Enhanced — tuned defaults (best metric score, opt-in)** cuts flat-wall noise below raw (temporal 1.08 vs 1.12, spatial 1.46 vs 1.72, chroma 1.08 vs 1.23) while wood Laplacian variance rises 54 → 78 with no halos (edge gradient 47 → 55); the raw console feed stays the default because residual grain was still visible live. **Old defaults (rejected)**: bilateral + CLAHE 2.0 + USM 0.55 + q82 more than doubled wall temporal noise (2.80), inflated wall spatial noise (2.44) and produced halos (edge gradient 107). **CLAHE 1.5 (rejected)** still pushed wall temporal noise to 2.32 even on the cleaner base. **No coring** kept grain (1.38). **Bilateral base** is slower (4.2 ms) and softer on wood (74). **Second-stage edge 0.3** raises wood detail to 95 but looks crunchier (off by default). **Upscale 1.5×** grows frames to 960×720 and streams to 55 KB without adding detail. **Chroma cleanup off** brings colour noise back (chroma std 1.35).</sub>
 
 ### Worker model & fallbacks
 
@@ -308,10 +316,10 @@ The console at `/` is a full-bleed, single-screen dark cockpit. The chrome
 scales from compact touch controls on phones and tablets up to full-size
 readouts, quadrants and a wider controls drawer on desktop monitors:
 
-- **Full-screen live video (enhanced by default)** — the console plays the
-  enhanced `/mjpeg/enhanced` stream, which fills the viewport. The drawer's
-  **Video** toggle switches between **Enhanced** (default) and **Raw**
-  (`/mjpeg`, untouched drone JPEGs). Phones and tablets keep the 4:3 feed
+- **Full-screen live video (raw by default)** — the console plays the
+  untouched `/mjpeg` stream, which fills the viewport. The drawer's **Video**
+  toggle can opt into **Enhanced** (`/mjpeg/enhanced`) or return to **Raw**
+  (`/mjpeg`, the default). Phones and tablets keep the 4:3 feed
   uncropped; on wide desktop screens it fills the display edge to edge. While
   no validated live frames are arriving (or after the stream stalls for 2 s),
   a simulated standby frame reading **NO LIVE FEED** is shown; the live feed
@@ -331,7 +339,7 @@ readouts, quadrants and a wider controls drawer on desktop monitors:
 - **Side-tucked controls** — a translucent handle on the right edge opens a
   glass controls drawer with Keyboard/Gamepad toggle, Takeoff/Land/E-Stop,
   Headless/Calibrate, flight profile selector, **Video** toggle
-  (Enhanced/Raw), Photo and Record, plus Plugins when enabled. Close it with
+  (Raw/Enhanced), Photo and Record, plus Plugins when enabled. Close it with
   ×, a tap on the dimmed backdrop, or Escape.
 - **Touch & safe areas** — overlays fade to 95% opacity on phones and tablets,
   controls use ≥40 px touch targets and respect `env(safe-area-inset-*)` for
@@ -360,7 +368,7 @@ All endpoints are served on the same origin as the console
 | `GET` | `/status` | Control state, axes, video link + enhancement stats, recording and plugins |
 | `GET` | `/mjpeg` | Raw live MJPEG stream (untouched drone JPEGs) |
 | `GET` | `/stream` | Alias of `/mjpeg` |
-| `GET` | `/mjpeg/enhanced` | Enhanced display MJPEG stream (default console feed; raw fallback) |
+| `GET` | `/mjpeg/enhanced` | Opt-in enhanced display MJPEG stream (raw fallback) |
 | `GET` | `/stream/enhanced` | Alias of `/mjpeg/enhanced` |
 | `POST` | `/capture/photo` | Save the latest raw frame to `captures/` |
 | `POST` | `/capture/video/start` | Start MJPEG-in-AVI recording (20 fps) |
