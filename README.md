@@ -10,9 +10,9 @@
 [![uv](https://img.shields.io/badge/managed%20with-uv-DE5FE9?style=flat-square)](https://docs.astral.sh/uv/)
 ![Raw MJPEG](https://img.shields.io/badge/video-raw%20MJPEG-16a34a?style=flat-square)
 
-![Kestrel E88 console showing live drone video with overlaid status, axis quadrants and the side-tucked controls handle](docs/screenshot.jpg)
+![Kestrel E88 console showing live drone video with top-centred axis readout, bottom-centred quadrants and the side-tucked controls handle](docs/screenshot.jpg)
 
-<sub>Actual screenshot from a connected E88 WiFi_CAM (~22 fps, tablet-landscape layout): raw live video, overlaid status, compact translucent axis quadrants and the side-tucked Controls handle.</sub>
+<sub>Actual screenshot from a connected E88 WiFi_CAM (~22 fps, 16:9 desktop layout): raw live video, overlaid status, top-centred T/Y/P/R readout, bottom-centred axis quadrants and the side-tucked Controls handle.</sub>
 
 </div>
 
@@ -186,29 +186,36 @@ profile*. All three are tuned gently for small-room flying:
 
 ## 🖥️ Web UI
 
-The console at `/` is a full-bleed, single-screen dark cockpit designed for
-phone and tablet landscape (and works in portrait and on desktop too):
+The console at `/` is a full-bleed, single-screen dark cockpit. The chrome
+scales from compact touch controls on phones and tablets up to full-size
+readouts, quadrants and a wider controls drawer on desktop monitors:
 
 - **Full-screen live video** — the raw `/mjpeg` stream fills the viewport.
   JPEG frames are forwarded untouched; no decoding, re-encoding or overlay is
-  drawn into the video path. While no validated live frames are arriving (or
-  after the stream stalls for 2 s), a simulated standby frame reading
-  **NO LIVE FEED** is shown; the raw feed fades in on top as soon as frames
-  return.
+  drawn into the video path. Phones and tablets keep the 4:3 feed uncropped;
+  on wide desktop screens it fills the display edge to edge. While no
+  validated live frames are arriving (or after the stream stalls for 2 s), a
+  simulated standby frame reading **NO LIVE FEED** is shown; the raw feed
+  fades in on top as soon as frames return.
 - **Overlaid status** — translucent pills show the app title and current
   control mode top-left, and receiver status, live video link FPS and gamepad
   state top-right.
-- **Compact axis quadrants** — two small, translucent cross-hair boxes sit
-  directly on the feed at the bottom-left and show live stick intent:
-  `Move · Roll / Pitch` (WASD / right stick) and
-  `Turn / Alt · Yaw / Throttle` (Q/E and R/F / left stick). A numeric axes
-  readout sits bottom-right (hidden on narrow phones).
+- **Numeric axes readout** — a centred pill at the top shows live `T / Y / P / R`
+  values (throttle, yaw, pitch, roll). Below 1000 px wide it drops onto a
+  second centred row under the status bar, and on narrow portrait phones it is
+  hidden.
+- **Axis quadrants** — two translucent cross-hair boxes sit centred along the
+  bottom of the feed and show live stick intent: `Move · Roll / Pitch`
+  (WASD / right stick) and `Turn / Alt · Yaw / Throttle` (Q/E and R/F / left
+  stick). They scale with the screen on tablets and desktop and are hidden on
+  phones, where the numeric readout still gives stick feedback.
 - **Side-tucked controls** — a translucent handle on the right edge opens a
   glass controls drawer with Keyboard/Gamepad toggle, Takeoff/Land/E-Stop,
   Headless/Calibrate, flight profile selector, Photo and Record, plus Plugins
   when enabled. Close it with ×, a tap on the dimmed backdrop, or Escape.
-- **Touch & safe areas** — controls use ≥40 px touch targets and respect
-  `env(safe-area-inset-*)` for notched phones in landscape.
+- **Touch & safe areas** — overlays fade to 95% opacity on phones and tablets,
+  controls use ≥40 px touch targets and respect `env(safe-area-inset-*)` for
+  notched phones in landscape.
 
 `/mjpeg` and `/stream` are interchangeable raw MJPEG endpoints and can be
 opened directly in a browser, VLC or OpenCV.

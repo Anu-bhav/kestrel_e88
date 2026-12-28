@@ -95,3 +95,12 @@ def test_console_assets_are_served(client: TestClient) -> None:
     assert styles.status_code == 200
     assert ".controls-handle" in styles.text
     assert ".axis-overlay" in styles.text
+    # Desktop screens get scaled chrome and a full-bleed 4:3 feed.
+    assert "@media (min-width: 1100px)" in styles.text
+    assert "object-fit: cover" in styles.text
+    assert "object-fit: contain" in styles.text
+    # Overlay chrome fades on phones/tablets; phone layout drops the quadrants
+    # while keeping them proportional and symmetric on larger screens.
+    assert "--chrome-opacity: 0.95" in styles.text
+    assert "min-width: 15.6em" in styles.text
+    assert "@media (max-width: 599px), (max-height: 480px)" in styles.text

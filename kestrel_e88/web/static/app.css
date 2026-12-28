@@ -1,5 +1,6 @@
 /* Kestrel E88 cockpit — full-bleed video with translucent overlays and a
-   side-tucked controls drawer. Designed for phone, tablet and desktop. */
+   side-tucked controls drawer. Chrome scales fluidly from phone landscape
+   through tablet to large desktop displays. */
 
 :root {
   color-scheme: dark;
@@ -12,10 +13,20 @@
   --accent: #34d399;
   --danger: #ef4444;
   --drawer-ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --chrome-opacity: 1;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  --axis-edge: clamp(9px, 1.1vmin, 22px);
+  --brand-font: clamp(13px, 0.55vw + 6px, 22px);
+  --pill-font: clamp(11px, 0.45vw + 5.5px, 17px);
+  --panel-title-font: clamp(15px, 1.3vmin, 21px);
+  --section-label-font: clamp(10px, 0.85vmin, 13px);
+  --btn-font: clamp(12px, 0.95vmin, 15px);
+  --toggle-font: clamp(11px, 0.88vmin, 14px);
+  --readout-font: clamp(10px, 0.9vmin, 14px);
+  --caption-font: clamp(8px, 1.1vmin, 16px);
 }
 
 html,
@@ -78,7 +89,6 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
   display: block;
   pointer-events: none;
 }
@@ -91,11 +101,20 @@ body {
   transition: opacity 0.35s ease;
 }
 
+/* Raw frames stay uncropped on phones/tablets; on wide desktop screens the
+   4:3 feed fills the whole display instead of leaving pillarbox bars. */
 .video-feed {
   z-index: 1;
+  object-fit: contain;
   background: transparent;
   opacity: 0;
   transition: opacity 0.25s ease;
+}
+
+@media (min-width: 1100px) and (min-aspect-ratio: 3/2) {
+  .video-feed {
+    object-fit: cover;
+  }
 }
 
 .media-column.video-live .video-feed {
@@ -117,17 +136,20 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 0.5rem;
-  padding: calc(0.6rem + var(--safe-top)) calc(0.75rem + var(--safe-right)) 0
-    calc(0.75rem + var(--safe-left));
+  gap: clamp(6px, 0.6vw, 12px);
+  padding: calc(clamp(8px, 0.8vw + 1px, 16px) + var(--safe-top))
+    calc(clamp(12px, 1.1vw + 2px, 24px) + var(--safe-right)) 0
+    calc(clamp(12px, 1.1vw + 2px, 24px) + var(--safe-left));
+  opacity: var(--chrome-opacity);
   pointer-events: none;
+  transition: opacity 0.25s ease;
 }
 
 .status-left,
 .status-right {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: clamp(6px, 0.65vw, 12px);
   min-width: 0;
 }
 
@@ -137,7 +159,7 @@ body {
 }
 
 .brand {
-  font-size: 13px;
+  font-size: var(--brand-font);
   font-weight: 700;
   letter-spacing: 0.06em;
   color: #f8fafc;
@@ -148,15 +170,15 @@ body {
 .status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 4px 9px;
+  gap: clamp(4px, 0.4vw, 8px);
+  padding: clamp(4px, 0.35vw + 1px, 8px) clamp(9px, 0.75vw + 2px, 16px);
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--glass);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   color: #cbd5e1;
-  font-size: 11px;
+  font-size: var(--pill-font);
   line-height: 1.2;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -164,8 +186,8 @@ body {
 
 .mode-pill::before {
   content: "";
-  width: 6px;
-  height: 6px;
+  width: clamp(6px, 0.45vw, 10px);
+  height: clamp(6px, 0.45vw, 10px);
   border-radius: 999px;
   background: var(--accent);
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
@@ -180,31 +202,38 @@ body {
 
 .axis-overlay {
   position: absolute;
-  left: calc(0.7rem + var(--safe-left));
-  bottom: calc(0.7rem + var(--safe-bottom));
+  left: 50%;
+  bottom: calc(var(--axis-edge) + var(--safe-bottom));
   z-index: 3;
+  opacity: var(--chrome-opacity);
   pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity 0.25s ease;
 }
 
 .axis-pair {
   display: flex;
   align-items: flex-start;
-  gap: clamp(8px, 1.6vmin, 16px);
+  gap: clamp(8px, 1.6vmin, 24px);
 }
 
+/* Equal-width columns (wide enough for the longer caption) keep the two
+   boxes symmetric about the middle of the screen. */
 .axis-unit {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: clamp(3px, 0.4vmin, 6px);
+  min-width: 15.6em;
+  font-size: var(--caption-font);
 }
 
 .axis-box {
   position: relative;
-  width: clamp(52px, 9vmin, 76px);
-  height: clamp(52px, 9vmin, 76px);
+  width: clamp(48px, 8vmin, 120px);
+  height: clamp(48px, 8vmin, 120px);
   border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border-radius: clamp(4px, 0.5vmin, 9px);
   background: rgba(3, 8, 18, 0.3);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
@@ -235,8 +264,8 @@ body {
 
 .axis-dot {
   position: absolute;
-  width: clamp(8px, 1.5vmin, 12px);
-  height: clamp(8px, 1.5vmin, 12px);
+  width: clamp(8px, 1.5vmin, 22px);
+  height: clamp(8px, 1.5vmin, 22px);
   border-radius: 999px;
   background: var(--accent);
   box-shadow: 0 0 7px rgba(52, 211, 153, 0.75);
@@ -244,7 +273,7 @@ body {
 }
 
 .axis-caption {
-  font-size: clamp(8px, 1.1vmin, 10px);
+  font-size: var(--caption-font);
   line-height: 1.15;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -253,23 +282,29 @@ body {
   white-space: nowrap;
 }
 
+/* Numeric T/Y/P/R readout: top-centre pill on wide screens; the narrow
+   fallback below drops it onto a second centred row under the status bar. */
 .axes-readout {
   position: absolute;
-  right: calc(0.75rem + var(--safe-right));
-  bottom: calc(0.75rem + var(--safe-bottom));
-  z-index: 3;
-  padding: 4px 8px;
+  top: calc(clamp(8px, 0.8vw + 1px, 16px) + var(--safe-top));
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
+  padding: clamp(4px, 0.35vw + 1px, 8px) clamp(10px, 0.75vw + 2px, 18px);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(3, 8, 18, 0.3);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-  color: rgba(226, 232, 240, 0.78);
+  border-radius: 999px;
+  background: var(--glass);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #cbd5e1;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10px;
+  font-size: var(--readout-font);
+  line-height: 1.45;
   letter-spacing: 0.03em;
   white-space: pre;
+  opacity: var(--chrome-opacity);
   pointer-events: none;
+  transition: opacity 0.25s ease;
 }
 
 /* ------------------------------------------------- side-tucked controls -- */
@@ -298,9 +333,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0;
-  width: min(88vw, 340px);
-  padding: calc(0.75rem + var(--safe-top)) calc(0.9rem + var(--safe-right))
-    calc(1rem + var(--safe-bottom)) 0.95rem;
+  width: min(92vw, clamp(340px, 32vmin, 440px));
+  padding: calc(clamp(12px, 1.2vmin, 20px) + var(--safe-top))
+    calc(clamp(14px, 1.3vmin, 22px) + var(--safe-right))
+    calc(clamp(14px, 1.3vmin, 22px) + var(--safe-bottom))
+    clamp(14px, 1.3vmin, 22px);
   box-sizing: border-box;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -328,12 +365,12 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 0.85rem;
+  gap: clamp(8px, 0.9vmin, 14px);
+  margin-bottom: clamp(10px, 1.1vmin, 18px);
 }
 
 .panel-title {
-  font-size: 15px;
+  font-size: var(--panel-title-font);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -344,12 +381,12 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: clamp(44px, 3.6vmin, 56px);
+  height: clamp(44px, 3.6vmin, 56px);
   margin: -6px -6px -6px 0;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: clamp(10px, 1vmin, 14px);
   background: rgba(30, 41, 59, 0.45);
   color: #e2e8f0;
   cursor: pointer;
@@ -361,15 +398,15 @@ body {
 }
 
 .close-glyph {
-  font-size: 24px;
+  font-size: clamp(24px, 2vmin, 32px);
   line-height: 1;
 }
 
 .panel-section {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.8rem 0;
+  gap: clamp(6px, 0.65vmin, 11px);
+  padding: clamp(10px, 1.1vmin, 18px) 0;
   border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
 
@@ -379,7 +416,7 @@ body {
 }
 
 .section-label {
-  font-size: 10px;
+  font-size: var(--section-label-font);
   font-weight: 700;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -389,7 +426,7 @@ body {
 .btn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
+  gap: clamp(8px, 0.8vmin, 13px);
 }
 
 .estop-btn {
@@ -399,14 +436,14 @@ body {
 /* Quasar button overrides */
 .ctl-btn.q-btn {
   width: 100%;
-  min-height: 46px;
+  min-height: clamp(46px, 3.6vmin, 60px);
   margin: 0;
-  padding: 0 0.75rem;
+  padding: 0 clamp(10px, 1vmin, 16px);
   border: 1px solid rgba(148, 163, 184, 0.2);
-  border-radius: 12px;
+  border-radius: clamp(10px, 0.9vmin, 14px);
   background: rgba(30, 41, 59, 0.62);
   color: #e2e8f0;
-  font-size: 12px;
+  font-size: var(--btn-font);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -450,7 +487,7 @@ body {
 }
 
 .ctl-btn.estop-btn.q-btn {
-  min-height: 50px;
+  min-height: clamp(50px, 4vmin, 66px);
   background: rgba(127, 29, 29, 0.72);
   border-color: rgba(248, 113, 113, 0.55);
   color: #fee2e2;
@@ -473,9 +510,9 @@ body {
   display: flex;
   width: 100%;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: clamp(11px, 1vmin, 15px);
   background: rgba(15, 23, 42, 0.5);
-  padding: 3px;
+  padding: clamp(3px, 0.3vmin, 5px);
   box-sizing: border-box;
 }
 
@@ -488,12 +525,12 @@ body {
 .segmented.q-btn-toggle .q-btn {
   flex: 1 1 0;
   min-width: 0;
-  min-height: 44px;
-  padding: 0 0.4rem;
-  border-radius: 9px;
+  min-height: clamp(44px, 3.3vmin, 54px);
+  padding: 0 clamp(6px, 0.8vmin, 12px);
+  border-radius: clamp(8px, 0.7vmin, 11px);
   background: transparent;
   color: #94a3b8;
-  font-size: 11px;
+  font-size: var(--toggle-font);
   font-weight: 600;
   letter-spacing: 0.04em;
   box-shadow: none;
@@ -529,12 +566,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-width: 36px;
+  min-width: clamp(36px, 3.2vmin, 50px);
   min-height: 44px;
-  padding: 11px 6px calc(11px + var(--safe-right)) 7px;
+  padding: clamp(10px, 1.2vmin, 16px) clamp(5px, 0.55vmin, 9px)
+    calc(clamp(10px, 1.2vmin, 16px) + var(--safe-right))
+    clamp(6px, 0.65vmin, 10px);
   border: 1px solid var(--line);
   border-right: none;
-  border-radius: 13px 0 0 13px;
+  border-radius: clamp(11px, 1.1vmin, 18px) 0 0 clamp(11px, 1.1vmin, 18px);
   background: var(--glass);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -570,26 +609,26 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
+  gap: clamp(6px, 0.6vmin, 10px);
 }
 
 .handle-icon {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: clamp(3px, 0.28vmin, 5px);
 }
 
 .handle-icon span {
   display: block;
-  width: 14px;
-  height: 2px;
+  width: clamp(14px, 1.25vmin, 22px);
+  height: clamp(2px, 0.2vmin, 4px);
   border-radius: 2px;
   background: rgba(226, 232, 240, 0.85);
 }
 
 .handle-label {
   writing-mode: vertical-rl;
-  font-size: 10px;
+  font-size: clamp(10px, 0.8vmin, 13px);
   font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -597,6 +636,143 @@ body {
 }
 
 /* ------------------------------------------------------------ responsive -- */
+
+/* Desktop / large screens: scale cockpit chrome with the display so text,
+   quadrants and the controls drawer stay comfortably readable instead of
+   keeping phone-sized proportions. Phones and tablets keep the compact
+   touch layout above. */
+@media (min-width: 1100px) {
+  :root {
+    --axis-edge: clamp(16px, 1.4vmin, 28px);
+    --brand-font: clamp(19px, 0.7vw + 9px, 30px);
+    --pill-font: clamp(13px, 0.5vw + 6px, 20px);
+    --panel-title-font: clamp(18px, 0.7vw + 6px, 26px);
+    --section-label-font: clamp(11px, 0.3vw + 6px, 15px);
+    --btn-font: clamp(14px, 0.38vw + 8px, 19px);
+    --toggle-font: clamp(13px, 0.34vw + 8px, 17px);
+    --readout-font: clamp(12px, 0.32vw + 7px, 16px);
+    --caption-font: clamp(11px, 0.28vw + 6.5px, 15px);
+  }
+
+  .status-pill {
+    gap: clamp(5px, 0.4vw, 9px);
+    padding: clamp(6px, 0.35vw + 2px, 10px) clamp(12px, 0.75vw + 3px, 20px);
+  }
+
+  .mode-pill::before {
+    width: clamp(7px, 0.45vw, 11px);
+    height: clamp(7px, 0.45vw, 11px);
+  }
+
+  .axis-pair {
+    gap: clamp(14px, 2vmin, 28px);
+  }
+
+  .axis-unit {
+    gap: clamp(5px, 0.5vmin, 8px);
+  }
+
+  .axis-box {
+    width: clamp(104px, 11.5vmin, 160px);
+    height: clamp(104px, 11.5vmin, 160px);
+    border-radius: clamp(7px, 0.6vmin, 11px);
+  }
+
+  .axis-dot {
+    width: clamp(13px, 1.9vmin, 26px);
+    height: clamp(13px, 1.9vmin, 26px);
+  }
+
+  .axes-readout {
+    padding: clamp(6px, 0.35vw + 2px, 10px) clamp(12px, 0.75vw + 3px, 20px);
+  }
+
+  .controls-panel {
+    width: min(92vw, clamp(390px, 24vw, 560px));
+    padding: calc(clamp(18px, 1.5vmin, 28px) + var(--safe-top))
+      calc(clamp(20px, 1.7vmin, 32px) + var(--safe-right))
+      calc(clamp(20px, 1.7vmin, 32px) + var(--safe-bottom))
+      clamp(20px, 1.7vmin, 32px);
+  }
+
+  .panel-head {
+    margin-bottom: clamp(14px, 1.3vmin, 22px);
+  }
+
+  .panel-close {
+    width: clamp(46px, 3.8vmin, 60px);
+    height: clamp(46px, 3.8vmin, 60px);
+    margin: -8px -8px -8px 0;
+    border-radius: clamp(11px, 0.9vmin, 15px);
+  }
+
+  .close-glyph {
+    font-size: clamp(26px, 2.1vmin, 36px);
+  }
+
+  .panel-section {
+    gap: clamp(8px, 0.85vmin, 14px);
+    padding: clamp(13px, 1.3vmin, 22px) 0;
+  }
+
+  .btn-grid {
+    gap: clamp(10px, 0.9vmin, 15px);
+  }
+
+  .ctl-btn.q-btn {
+    min-height: clamp(54px, 5vmin, 74px);
+    padding: 0 clamp(14px, 1.1vmin, 20px);
+    border-radius: clamp(11px, 0.9vmin, 16px);
+  }
+
+  .ctl-btn.estop-btn.q-btn {
+    min-height: clamp(58px, 5.4vmin, 80px);
+  }
+
+  .segmented.q-btn-toggle {
+    border-radius: clamp(12px, 1vmin, 17px);
+    padding: clamp(4px, 0.32vmin, 6px);
+  }
+
+  .segmented.q-btn-toggle .q-btn {
+    min-height: clamp(46px, 4vmin, 62px);
+    padding: 0 clamp(8px, 0.8vmin, 14px);
+    border-radius: clamp(9px, 0.75vmin, 12px);
+  }
+
+  .controls-handle {
+    min-width: clamp(44px, 3.4vmin, 56px);
+    padding: clamp(13px, 1.2vmin, 22px) clamp(7px, 0.6vmin, 10px)
+      calc(clamp(13px, 1.2vmin, 22px) + var(--safe-right))
+      clamp(8px, 0.7vmin, 12px);
+    border-radius: clamp(14px, 1.2vmin, 20px) 0 0 clamp(14px, 1.2vmin, 20px);
+  }
+
+  .handle-content {
+    gap: clamp(8px, 0.65vmin, 12px);
+  }
+
+  .handle-icon {
+    gap: clamp(4px, 0.3vmin, 6px);
+  }
+
+  .handle-icon span {
+    width: clamp(18px, 1.4vmin, 26px);
+    height: clamp(2px, 0.22vmin, 4px);
+  }
+
+  .handle-label {
+    font-size: clamp(12px, 0.85vmin, 15px);
+  }
+}
+
+/* Phones and tablets: fade the overlaid chrome a little so it sits lighter
+   on top of the live video. */
+@media (max-width: 1099px) {
+  :root {
+    --chrome-opacity: 0.95;
+  }
+}
 
 @media (max-width: 560px) {
   .axes-readout {
@@ -629,12 +805,12 @@ body {
     padding-top: calc(0.4rem + var(--safe-top));
   }
 
-  .axis-overlay {
-    bottom: calc(0.45rem + var(--safe-bottom));
+  .axes-readout {
+    top: calc(0.4rem + var(--safe-top));
   }
 
-  .panel-section {
-    padding: 0.55rem 0;
+  .axis-overlay {
+    bottom: calc(0.45rem + var(--safe-bottom));
   }
 
   .panel-head {
@@ -643,6 +819,7 @@ body {
 
   .panel-section {
     gap: 0.4rem;
+    padding: 0.55rem 0;
   }
 
   .ctl-btn.q-btn {
@@ -659,6 +836,24 @@ body {
 
   .controls-handle {
     top: 46%;
+  }
+}
+
+/* Narrower screens (< 1000 px): there is no room between the top-left and
+   top-right status groups for a centred readout, so tuck it onto a second
+   centred row just below the status bar. */
+@media (max-width: 999px) {
+  .axes-readout {
+    top: calc(clamp(8px, 0.8vw + 1px, 16px) + 31px + var(--safe-top));
+  }
+}
+
+/* Phones (portrait and short landscape): drop the quadrant boxes so the
+   video stays clear; the numeric T/Y/P/R readout still shows stick input.
+   Tablets keep the proportional quadrants. */
+@media (max-width: 599px), (max-height: 480px) {
+  .axis-overlay {
+    display: none;
   }
 }
 
