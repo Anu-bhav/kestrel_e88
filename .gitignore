@@ -15,5 +15,9 @@ captures/
 build/
 dist/
 
+# Scratch verification scripts: keep scripts, ignore local artifacts/deps
+scratch/node_modules/
+scratch/artifacts/
+
 # OS / editor cruft
 .DS_Store

@@ -1,0 +1,8 @@
+{
+  "name": "pwtest",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}
