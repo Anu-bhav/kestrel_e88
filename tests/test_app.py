@@ -77,3 +77,21 @@ def test_ui_page_loads(client: TestClient) -> None:
     response = client.get("/")
     assert response.status_code == 200
     assert "Kestrel E88" in response.text
+    assert "viewport-fit=cover" in response.text
+
+
+def test_fake_frame_placeholder_is_served(client: TestClient) -> None:
+    response = client.get("/static/fake_frame.svg")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("image/svg+xml")
+    assert "NO LIVE FEED" in response.text
+
+
+def test_console_assets_are_served(client: TestClient) -> None:
+    script = client.get("/static/console.js")
+    assert script.status_code == 200
+    assert "panel-open" in script.text
+    styles = client.get("/static/app.css")
+    assert styles.status_code == 200
+    assert ".controls-handle" in styles.text
+    assert ".axis-overlay" in styles.text

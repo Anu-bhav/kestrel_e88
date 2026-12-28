@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kestrel_e88.web.ui import _axis_pair_html
+from kestrel_e88.web.ui import _axis_pair_html, video_is_live
 
 
 def test_axis_pair_html_centres_and_moves_dots() -> None:
@@ -15,3 +15,10 @@ def test_axis_pair_html_centres_and_moves_dots() -> None:
     # half left, up (throttle clamped to +1).
     assert moved.count("left:90.0%;top:10.0%") == 1
     assert moved.count("left:30.0%;top:10.0%") == 1
+
+
+def test_video_is_live_handles_missing_fresh_and_stale_frames() -> None:
+    assert video_is_live(0.0, 100.0) is False
+    assert video_is_live(99.5, 100.0) is True
+    assert video_is_live(99.0, 100.0) is True
+    assert video_is_live(97.9, 100.0) is False

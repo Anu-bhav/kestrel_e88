@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Simulated Kestrel E88 video frame — no live feed">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#040810"/>
+      <stop offset="0.45" stop-color="#0a1628"/>
+      <stop offset="0.78" stop-color="#123049"/>
+      <stop offset="1" stop-color="#1e4d63"/>
+    </linearGradient>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a1b24"/>
+      <stop offset="1" stop-color="#03070c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="58%" r="58%">
+      <stop offset="0" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#38bdf8" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="horizon" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7dd3fc" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#7dd3fc" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="1" fill="#ffffff" opacity="0.028"/>
+    </pattern>
+    <pattern id="stars" width="180" height="140" patternUnits="userSpaceOnUse">
+      <circle cx="22" cy="18" r="1" fill="#dbeafe" opacity="0.35"/>
+      <circle cx="84" cy="64" r="0.8" fill="#dbeafe" opacity="0.25"/>
+      <circle cx="146" cy="30" r="0.7" fill="#dbeafe" opacity="0.28"/>
+      <circle cx="54" cy="112" r="0.6" fill="#dbeafe" opacity="0.22"/>
+      <circle cx="122" cy="122" r="0.9" fill="#dbeafe" opacity="0.2"/>
+    </pattern>
+  </defs>
+
+  <!-- Sky, stars, hills and ground -->
+  <rect width="1600" height="900" fill="#040810"/>
+  <rect width="1600" height="566" fill="url(#sky)"/>
+  <rect width="1600" height="380" fill="url(#stars)"/>
+  <path d="M0 562 L150 534 L300 552 L470 512 L640 546 L800 520 L960 548 L1120 514 L1290 544 L1450 510 L1600 548 L1600 566 L0 566 Z" fill="#091524"/>
+  <rect y="562" width="1600" height="338" fill="url(#ground)"/>
+  <rect y="524" width="1600" height="76" fill="url(#horizon)"/>
+  <rect width="1600" height="900" fill="url(#glow)"/>
+  <line x1="0" y1="562" x2="1600" y2="562" stroke="#7dd3fc" stroke-opacity="0.32" stroke-width="1.5"/>
+
+  <!-- Perspective ground grid -->
+  <g stroke="#7dd3fc" stroke-opacity="0.15" stroke-width="1">
+    <line x1="800" y1="562" x2="0" y2="900"/>
+    <line x1="800" y1="562" x2="178" y2="900"/>
+    <line x1="800" y1="562" x2="356" y2="900"/>
+    <line x1="800" y1="562" x2="534" y2="900"/>
+    <line x1="800" y1="562" x2="712" y2="900"/>
+    <line x1="800" y1="562" x2="888" y2="900"/>
+    <line x1="800" y1="562" x2="1066" y2="900"/>
+    <line x1="800" y1="562" x2="1244" y2="900"/>
+    <line x1="800" y1="562" x2="1422" y2="900"/>
+    <line x1="800" y1="562" x2="1600" y2="900"/>
+    <line x1="0" y1="582" x2="1600" y2="582"/>
+    <line x1="0" y1="608" x2="1600" y2="608"/>
+    <line x1="0" y1="642" x2="1600" y2="642"/>
+    <line x1="0" y1="688" x2="1600" y2="688"/>
+    <line x1="0" y1="748" x2="1600" y2="748"/>
+    <line x1="0" y1="826" x2="1600" y2="826"/>
+  </g>
+
+  <!-- Framing brackets -->
+  <g fill="none" stroke="#e2e8f0" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round">
+    <path d="M64 112 V64 H112"/>
+    <path d="M1488 64 H1536 V112"/>
+    <path d="M64 788 V836 H112"/>
+    <path d="M1488 836 H1536 V788"/>
+  </g>
+
+  <!-- Reticle -->
+  <g transform="translate(800 420)" fill="none" stroke="#e2e8f0" stroke-opacity="0.48">
+    <circle r="92" stroke-width="1.2"/>
+    <circle r="48" stroke-width="1.2" stroke-dasharray="5 9"/>
+    <line x1="-138" y1="0" x2="-64" y2="0" stroke-width="2"/>
+    <line x1="64" y1="0" x2="138" y2="0" stroke-width="2"/>
+    <line x1="0" y1="-138" x2="0" y2="-64" stroke-width="2"/>
+    <line x1="0" y1="64" x2="0" y2="138" stroke-width="2"/>
+    <circle r="4.5" fill="#34d399" stroke="none"/>
+  </g>
+  <g transform="translate(800 420)" fill="#e2e8f0" fill-opacity="0.55" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="2">
+    <text x="152" y="4">SIM</text>
+    <text x="-176" y="4">FOV</text>
+  </g>
+
+  <!-- Centre message (kept inside the portrait-safe zone) -->
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" text-anchor="middle">
+    <text x="800" y="652" fill="#f1f5f9" fill-opacity="0.94" font-size="36" font-weight="700" letter-spacing="7">NO LIVE FEED</text>
+    <text x="800" y="690" fill="#cbd5e1" fill-opacity="0.85" font-size="18" letter-spacing="1.2">Waiting for the drone video stream</text>
+    <text x="800" y="722" fill="#7dd3fc" fill-opacity="0.7" font-size="13" letter-spacing="1.8">STANDBY FRAME · AWAITING DRONE VIDEO</text>
+  </g>
+
+  <rect width="1600" height="900" fill="url(#scan)"/>
+</svg>

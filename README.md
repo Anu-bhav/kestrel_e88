@@ -10,9 +10,9 @@
 [![uv](https://img.shields.io/badge/managed%20with-uv-DE5FE9?style=flat-square)](https://docs.astral.sh/uv/)
 ![Raw MJPEG](https://img.shields.io/badge/video-raw%20MJPEG-16a34a?style=flat-square)
 
-![Kestrel E88 console showing raw live video, overlaid status and axis quadrants](docs/screenshot.jpg)
+![Kestrel E88 console showing live drone video with overlaid status, axis quadrants and the side-tucked controls handle](docs/screenshot.jpg)
 
-<sub>Raw live video from a local test drone at ~60 fps, with overlaid status, axis quadrants and the control panel.</sub>
+<sub>Actual screenshot from a connected E88 WiFi_CAM (~22 fps, tablet-landscape layout): raw live video, overlaid status, compact translucent axis quadrants and the side-tucked Controls handle.</sub>
 
 </div>
 
@@ -35,8 +35,10 @@ path.
   auto-detected and mapped with a tension-free `0.08` deadzone.
 - **Safety first** — 25 Hz control loop, watchdog failsafes, latched-throttle
   resets, corrupt-frame rejection and protocol framing protection.
-- **Full-screen console** — raw video fills the viewport with mode, link FPS,
-  gamepad status and live axis quadrants overlaid on top.
+- **Responsive console** — raw video fills the viewport on phone, tablet and
+  desktop, with translucent status pills, compact axis quadrants and a
+  side-tucked controls drawer over the feed. A standby frame is shown whenever
+  no live video is arriving.
 - **Tools included** — photo capture, MJPEG-in-AVI recording and optional
   open-loop manoeuvre plugins.
 
@@ -79,7 +81,7 @@ flowchart LR
     subgraph Browser["Browser"]
         direction TB
         UI["NiceGUI console<br/>video, overlays, controls"]
-        JS["input.js<br/>keyboard + Gamepad API"]
+        JS["input.js + console.js<br/>keyboard, Gamepad API, drawer"]
         UI <--> JS
     end
 
@@ -145,12 +147,12 @@ Standard Gamepad mapping, Mode-2 layout:
 All four axes are analog and proportional (0.08 deadzone, rescaled). Gamepad
 throttle stays linear. Buttons are edge-triggered, at most one command per
 poll, in priority order
-`○ E-STOP > □ Land > △ Takeoff > L1 Calibrate > R1 Headless`:
+○ E-STOP > <span style="font-size:1.3em;line-height:1;vertical-align:-0.06em">□</span> Land > △ Takeoff > L1 Calibrate > R1 Headless:
 
 | Button | Command |
 |--------|---------|
 | ○ Circle | E-STOP |
-| □ Square | Land |
+| <span style="font-size:1.3em;line-height:1;vertical-align:-0.06em">□</span> Square | Land |
 | △ Triangle | Takeoff |
 | L1 | Calibrate gyro |
 | R1 | Toggle headless |
@@ -184,20 +186,29 @@ profile*. All three are tuned gently for small-room flying:
 
 ## 🖥️ Web UI
 
-The console at `/` is built for a single-screen, dark cockpit layout:
+The console at `/` is a full-bleed, single-screen dark cockpit designed for
+phone and tablet landscape (and works in portrait and on desktop too):
 
-- **Full-screen live video** — the raw `/mjpeg` stream fills the main panel.
+- **Full-screen live video** — the raw `/mjpeg` stream fills the viewport.
   JPEG frames are forwarded untouched; no decoding, re-encoding or overlay is
-  drawn into the video path.
-- **Overlaid status** — top-left shows the app title and current control mode;
-  top-right shows receiver status, live video link FPS and gamepad state.
-- **Axis indicators** — two quadrant boxes overlaid at the bottom-left show
-  live stick intent: `Move · Roll / Pitch` (WASD / right stick) and
+  drawn into the video path. While no validated live frames are arriving (or
+  after the stream stalls for 2 s), a simulated standby frame reading
+  **NO LIVE FEED** is shown; the raw feed fades in on top as soon as frames
+  return.
+- **Overlaid status** — translucent pills show the app title and current
+  control mode top-left, and receiver status, live video link FPS and gamepad
+  state top-right.
+- **Compact axis quadrants** — two small, translucent cross-hair boxes sit
+  directly on the feed at the bottom-left and show live stick intent:
+  `Move · Roll / Pitch` (WASD / right stick) and
   `Turn / Alt · Yaw / Throttle` (Q/E and R/F / left stick). A numeric axes
-  readout sits at the bottom-centre.
-- **Control panel** — Keyboard/Gamepad toggle, Takeoff/Land/E-Stop,
-  Headless/Calibrate, flight profile selector, Photo and Record, plus
-  Plugins when enabled.
+  readout sits bottom-right (hidden on narrow phones).
+- **Side-tucked controls** — a translucent handle on the right edge opens a
+  glass controls drawer with Keyboard/Gamepad toggle, Takeoff/Land/E-Stop,
+  Headless/Calibrate, flight profile selector, Photo and Record, plus Plugins
+  when enabled. Close it with ×, a tap on the dimmed backdrop, or Escape.
+- **Touch & safe areas** — controls use ≥40 px touch targets and respect
+  `env(safe-area-inset-*)` for notched phones in landscape.
 
 `/mjpeg` and `/stream` are interchangeable raw MJPEG endpoints and can be
 opened directly in a browser, VLC or OpenCV.
@@ -356,7 +367,7 @@ kestrel_e88/               repo root
 │   ├── control/           Control strategies + 25 Hz FlightController
 │   ├── protocol/          Legacy RC packet encoder + UDP MJPEG video adapter
 │   ├── services/          Video pipeline (hub, recorder, pump), Plugins
-│   └── web/               FastAPI app, NiceGUI UI, REST/WS API, input.js, app.css
+│   └── web/               FastAPI app, NiceGUI UI, REST/WS API, static assets
 ├── tests/                 pytest suite (control, protocol, video, API, UI)
 ├── docs/screenshot.jpg    Console screenshot used in this README
 ├── .env.example           Configuration template
@@ -364,15 +375,3 @@ kestrel_e88/               repo root
 ├── uv.lock                Locked dependency versions
 └── README.md
 ```
-
-## 🔄 Migrating from the old split stack
-
-The old `e88pilot/` (FastAPI backend + Vite/React frontend) is no longer part
-of this repository; it remains in the original `E88_Wifi_cam_drone_control`
-workspace for reference only.
-
-| Old | New |
-|-----|-----|
-| `uvicorn web_server:app` + `npm run dev` | `python -m kestrel_e88` (single process) |
-| UI on `:5173`, API on `:8000` | UI + API on `:8000` (same origin) |
-| `http://localhost:8000/mjpeg` | `http://127.0.0.1:8000/mjpeg` (or `/stream`) |

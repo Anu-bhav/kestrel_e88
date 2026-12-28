@@ -20,6 +20,7 @@ from kestrel_e88.web.input import (
 )
 
 _ZERO_AXES: dict[str, float] = {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+VIDEO_STALE_AFTER_S = 2.0
 
 
 def _axes_text(axes: dict[str, float]) -> str:
@@ -27,6 +28,15 @@ def _axes_text(axes: dict[str, float]) -> str:
         f"T {axes['throttle']:+.2f}  Y {axes['yaw']:+.2f}  "
         f"P {axes['pitch']:+.2f}  R {axes['roll']:+.2f}"
     )
+
+
+def video_is_live(
+    latest_frame_ts: float,
+    now: float,
+    stale_after_s: float = VIDEO_STALE_AFTER_S,
+) -> bool:
+    """Return True when a frame arrived recently enough to show live video."""
+    return latest_frame_ts > 0.0 and (now - latest_frame_ts) <= stale_after_s
 
 
 def _axis_box_html(x: float, y: float) -> str:
@@ -58,11 +68,28 @@ def _axis_pair_html(axes: dict[str, float]) -> str:
     )
 
 
-@ui.page("/")
+def _action_button(
+    text: str,
+    on_click: Any,
+    *extra_classes: str,
+) -> Any:
+    button = ui.button(text, on_click=on_click, color=None).classes("ctl-btn")
+    if extra_classes:
+        button.classes(" ".join(extra_classes))
+    return button.props("unelevated no-caps rounded")
+
+
+@ui.page("/", viewport="width=device-width, initial-scale=1, viewport-fit=cover")
 def index() -> None:
     core = get_core()
-    ui.add_head_html('<link rel="stylesheet" href="/static/app.css">')
-    ui.add_body_html('<script src="/static/input.js" defer></script>')
+    ui.add_head_html(
+        '<link rel="stylesheet" href="/static/app.css">'
+        '<meta name="theme-color" content="#04070d">'
+    )
+    ui.add_body_html(
+        '<script src="/static/input.js" defer></script>'
+        '<script src="/static/console.js" defer></script>'
+    )
     ui.dark_mode(True)
 
     state: dict[str, Any] = {
@@ -76,6 +103,8 @@ def index() -> None:
         "last_gamepad_ts": 0.0,
         "prev_buttons": [],
         "pending_gamepad_auto": False,
+        "video_live": False,
+        "recording": False,
     }
     shown: dict[str, Any] = {}
 
@@ -137,49 +166,105 @@ def index() -> None:
             for name in list(core.plugins.running()):
                 core.plugins.stop(name)
 
-    with ui.row().classes("w-full h-full gap-4 p-4"):
-        with ui.column().classes("media-column flex-1 min-w-0 h-full gap-2 relative"):
-            with ui.row().classes("items-center gap-2 absolute top-0 left-0 z-10"):
-                ui.label("Kestrel E88").classes("text-2xl font-bold")
-                status_mode_label = ui.label("").classes("text-sm text-gray-300")
-            with ui.row().classes("items-center gap-4 absolute top-0 right-0 z-10"):
-                status_link_label = ui.label("").classes("text-sm text-gray-300")
-                status_gamepad_label = ui.label("").classes("text-sm text-gray-300")
-            ui.image("/mjpeg").classes("w-full h-full object-contain absolute top-0 left-0")
+    with ui.element("div").classes("console-root"):
+        with ui.element("div").classes("media-column") as media_column:
+            # Simulated frame is shown until validated live frames arrive; the
+            # raw /mjpeg image then fades in on top and the placeholder hides.
+            ui.element("img").classes("video-placeholder").props(
+                'src="/static/fake_frame.svg" alt="" aria-hidden="true"'
+            )
+            ui.element("img").classes("video-feed").props(
+                'src="/mjpeg" alt="Live drone video feed"'
+            )
+            with ui.element("header").classes("status-overlay"):
+                with ui.element("div").classes("status-left"):
+                    ui.label("Kestrel E88").classes("brand")
+                    status_mode_label = ui.label("").classes("status-pill mode-pill")
+                with ui.element("div").classes("status-right"):
+                    status_link_label = ui.label("").classes("status-pill link-pill")
+                    status_gamepad_label = ui.label("").classes("status-pill gamepad-pill")
             axis_indicators = ui.html(_axis_pair_html(state["axes"]), sanitize=False).classes(
-                "pointer-events-none absolute bottom-4 left-4"
+                "axis-overlay"
             )
-            axes_label = ui.label("").classes("text-sm text-gray-300 text-center absolute bottom-4 left-0 right-0 mx-auto")
+            axes_label = ui.label("").classes("axes-readout")
 
-        with ui.column().classes("w-96 shrink-0 gap-2"):
-            ui.label("Controls").classes("text-xl font-semibold")
-            mode_toggle = ui.toggle(
-                {"latched": "Keyboard", "abs": "Gamepad"},
-                value="latched",
-                on_change=lambda e: set_mode(e.value),
-            )
-            with ui.row():
-                ui.button("Takeoff", on_click=lambda: core.controller.command("takeoff"))
-                ui.button("Land", on_click=lambda: core.controller.command("land"))
-                ui.button("E-Stop", on_click=lambda: core.controller.command("estop"))
-            with ui.row():
-                ui.button("Headless", on_click=lambda: core.controller.command("toggle_headless"))
-                ui.button("Calibrate", on_click=lambda: core.controller.command("calibrate"))
-            ui.select(
-                {"normal": "Normal", "precise": "Precise", "aggressive": "Aggressive"},
-                value="precise",
-                on_change=lambda e: core.model.set_profile(e.value),
-            ).props("label=Flight profile")
-            with ui.row():
-                ui.button("Photo", on_click=take_photo)
-                record_button = ui.button("Record", on_click=toggle_recording)
-            if core.plugins is not None:
-                ui.label("Plugins").classes("text-lg font-semibold mt-2")
-                for plugin_name in core.plugins.available():
-                    ui.button(
-                        plugin_name,
-                        on_click=lambda name=plugin_name: toggle_plugin(name),
+        ui.element("div").classes("panel-backdrop").props('aria-hidden="true"')
+
+        with ui.element("aside").classes("controls-panel").props(
+            'id="controls-panel" aria-label="Flight controls"'
+        ):
+            with ui.element("div").classes("panel-head"):
+                ui.label("Controls").classes("panel-title")
+                with ui.element("button").classes("panel-close").props(
+                    'type="button" id="controls-close" aria-label="Hide controls"'
+                ):
+                    ui.html("&times;", sanitize=False).classes("close-glyph")
+
+            with ui.element("section").classes("panel-section"):
+                ui.label("Input").classes("section-label")
+                mode_toggle = (
+                    ui.toggle(
+                        {"latched": "Keyboard", "abs": "Gamepad"},
+                        value="latched",
+                        on_change=lambda e: set_mode(e.value),
                     )
+                    .classes("segmented mode-toggle")
+                    .props("toggle-color=transparent")
+                )
+
+            with ui.element("section").classes("panel-section"):
+                ui.label("Flight").classes("section-label")
+                with ui.element("div").classes("btn-grid flight-grid"):
+                    _action_button(
+                        "Takeoff", lambda: core.controller.command("takeoff"), "takeoff-btn"
+                    )
+                    _action_button("Land", lambda: core.controller.command("land"), "land-btn")
+                    _action_button(
+                        "E-Stop", lambda: core.controller.command("estop"), "estop-btn"
+                    )
+                    _action_button(
+                        "Headless", lambda: core.controller.command("toggle_headless")
+                    )
+                    _action_button("Calibrate", lambda: core.controller.command("calibrate"))
+
+            with ui.element("section").classes("panel-section"):
+                ui.label("Flight profile").classes("section-label")
+                (
+                    ui.toggle(
+                        {"precise": "Precise", "normal": "Normal", "aggressive": "Aggressive"},
+                        value="precise",
+                        on_change=lambda e: core.model.set_profile(e.value),
+                    )
+                    .classes("segmented profile-toggle")
+                    .props("toggle-color=transparent")
+                )
+
+            with ui.element("section").classes("panel-section"):
+                ui.label("Capture").classes("section-label")
+                with ui.element("div").classes("btn-grid capture-grid"):
+                    _action_button("Photo", take_photo)
+                    record_button = _action_button("Record", toggle_recording, "record-btn")
+
+            if core.plugins is not None:
+                with ui.element("section").classes("panel-section"):
+                    ui.label("Plugins").classes("section-label")
+                    with ui.element("div").classes("btn-grid"):
+                        for plugin_name in core.plugins.available():
+                            _action_button(
+                                plugin_name,
+                                lambda name=plugin_name: toggle_plugin(name),
+                            )
+
+        with ui.element("button").classes("controls-handle").props(
+            'type="button" id="controls-toggle" aria-controls="controls-panel" '
+            'aria-expanded="false" aria-label="Toggle controls"'
+        ):
+            ui.html(
+                '<span class="handle-icon" aria-hidden="true">'
+                "<span></span><span></span><span></span></span>"
+                '<span class="handle-label">Controls</span>',
+                sanitize=False,
+            ).classes("handle-content")
 
     def handle_snapshot(snapshot: dict[str, Any]) -> None:
         if not snapshot:
@@ -283,16 +368,25 @@ def index() -> None:
                 "gamepad",
             )
         else:
-            show_text(
-                status_gamepad_label,
-                "Gamepad: not detected (press a button on the controller with this page focused)",
-                "gamepad",
-            )
-        show_text(
-            record_button,
-            "Stop" if core.recorder.is_recording() else "Record",
-            "record",
-        )
+            show_text(status_gamepad_label, "Gamepad: not detected", "gamepad")
+
+        live = video_is_live(core.pipeline.latest_frame_ts, time.monotonic())
+        if live != state["video_live"]:
+            state["video_live"] = live
+            if live:
+                media_column.classes(add="video-live")
+            else:
+                media_column.classes(remove="video-live")
+
+        recording = core.recorder.is_recording()
+        show_text(record_button, "Stop" if recording else "Record", "record")
+        if recording != state["recording"]:
+            state["recording"] = recording
+            if recording:
+                record_button.classes(add="recording")
+            else:
+                record_button.classes(remove="recording")
+
         if mode_toggle.value != state["mode"]:
             mode_toggle.value = state["mode"]
 
