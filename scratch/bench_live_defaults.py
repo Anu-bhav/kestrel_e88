@@ -1,9 +1,10 @@
-"""Final multi-frame benchmark of the production enhancement defaults.
+"""Historical Gaussian-coring round benchmark (superseded by bench_live_clean.py).
 
 Runs the real ``FrameEnhancer`` / ``EnhancementSettings`` from kestrel_e88 on
 45 live E88 frames (every 3rd of 133 captured concurrently from /mjpeg and
 /mjpeg/enhanced), plus component microbenchmarks and the old-defaults replica
-for comparison. Also renders frames 0/15/30 for README comparison images.
+for comparison. Kept for reference; the NLM + temporal chain is benchmarked by
+``bench_live_clean.py`` on ``/tmp/kestrel_bench/live_now``.
 
 Outputs:
   /tmp/kestrel_bench/final/<label>__fNNN.jpg

@@ -24,9 +24,9 @@ serves a full-screen browser console, and exposes an HTTP/WebSocket API. There
 is no Node/npm build and no AI pipeline. Two video paths leave the same UDP
 stream: the drone's raw JPEGs are forwarded byte-for-byte on `/mjpeg` and are
 the **default console view**, while a separate opt-in enhanced display stream
-on `/mjpeg/enhanced` (selectable via the drawer's Video toggle) runs luma
-base/detail coring and chroma cleanup without dropping the native ~22 fps
-cadence.
+on `/mjpeg/enhanced` (selectable via the drawer's Video toggle) runs non-local
+means luma denoise, a motion-adaptive temporal blend, thresholded edge
+sharpening and chroma cleanup without dropping the native ~22 fps cadence.
 
 ## ✨ Highlights
 
@@ -37,11 +37,14 @@ cadence.
   default view). One UDP `Bv` consumer feeds every MJPEG client through an
   in-process `FrameHub` with drop-oldest fan-out.
 - **Opt-in enhanced display** — the drawer's **Video** toggle can switch the
-  console to `/mjpeg/enhanced`: smooth luma base + detail split → soft noise
-  coring → detail boost → light chroma cleanup → accurate JPEG encode, on a
-  dedicated worker thread with a single-slot latest-frame buffer (~3 ms per
-  frame on the development host, and zero CPU while nobody watches it). The
-  raw path is never touched by the enhancer.
+  console to `/mjpeg/enhanced`: non-local means luma denoise → motion-adaptive
+  temporal blend (averages residual grain only where the scene is still) →
+  thresholded edge sharpening → gentle contrast → chroma cleanup → accurate
+  JPEG encode, on a dedicated worker thread with a single-slot latest-frame
+  buffer (~14 ms per frame on the development host, and zero CPU while nobody
+  watches it). On live captures this cuts flat-wall temporal grain by ~48%
+  versus raw while keeping wood slats and frame edges crisp. The raw path is
+  never touched by the enhancer.
 - **Keyboard + PS4 controller** — gentle, small-room profiles; PS4 pads are
   auto-detected and mapped with a tension-free `0.08` deadzone.
 - **Safety first** — 25 Hz control loop, watchdog failsafes, latched-throttle
@@ -139,107 +142,109 @@ Kestrel E88 serves two video paths from the same validated UDP stream:
 | Path | Endpoint(s) | What it is |
 |------|-------------|------------|
 | **Raw** *(default console view)* | `/mjpeg`, `/stream` | Drone JPEGs forwarded byte-for-byte; no decode or re-encode. The reference path for judging obstacles and distances. |
-| **Enhanced** *(opt-in via the drawer's Video toggle)* | `/mjpeg/enhanced`, `/stream/enhanced` | Separate display stream: luma base/detail split → soft noise coring → detail boost → light chroma cleanup → accurate JPEG encode. Falls back to raw frames automatically if enhancement is disabled or fails. |
+| **Enhanced** *(opt-in via the drawer's Video toggle)* | `/mjpeg/enhanced`, `/stream/enhanced` | Separate display stream: non-local means luma denoise → motion-adaptive temporal blend → thresholded edge sharpen → gentle contrast → chroma cleanup → accurate JPEG encode. Falls back to raw frames automatically if enhancement is disabled or fails. |
 
-> **Raw is the default console view.** In side-by-side live viewing the tuned
-> enhanced output still showed residual grain on flat walls compared with the
-> untouched feed, so raw stays the default. The enhanced stream remains
-> available as **Video → Enhanced**; its chain, live evaluation and rationale
-> are kept below for reference.
+> **Raw stays the default console view.** The untouched `/mjpeg` feed is the
+> reference path for obstacles and distances. The opt-in Enhanced stream now
+> uses the NLM + temporal chain below — visibly cleaner than raw on flat walls
+> and much cleaner than the earlier Gaussian-coring defaults; switch to it via
+> **Video → Enhanced** in the drawer.
 
 ### Enhancement chain
 
 1. **Decode** — `simplejpeg` (libjpeg-turbo) to BGR with accurate IDCT (`fastdct=False`) and fast chroma upsampling (`fastupsample=True`).
-2. **Separate luma** — BGR → LAB; luma detail and chroma cleanup act on separate channels so colour balance is preserved.
-3. **Smooth base + detail split** — default `ENHANCE_DENOISE=gaussian`: a Gaussian blur of luma (`sigma = ENHANCE_USM_RADIUS = 1.6`) forms the smooth base, and `detail = luma - base`. `bilateral` swaps in an edge-preserving bilateral base (`d=7`, `sigmaColor=25`, `sigmaSpace=7`); `none` skips the split and runs a plain optional-CLAHE / thresholded unsharp path.
-4. **Soft noise coring** — detail is gated by `clip((|detail| - 0.5·T) / T, 0, 1)` with `T = ENHANCE_USM_THRESHOLD = 2` luma levels: deviations below `1.0` level (sensor/JPEG grain) are removed, values above `3.0` are kept fully, with a linear ramp between. Survivors are multiplied by `1 + ENHANCE_USM_AMOUNT` (`1.20`) — a noise-cored unsharp mask with radius `1.6`.
-5. **Optional CLAHE on the base** — `ENHANCE_CLAHE_CLIP` (clip limit, fixed `8×8` tiles) is applied to the smooth base only and defaults to `0.0` (off): live multi-frame tests showed every positive clip level amplified flat-wall grain.
-6. **Gentle global contrast** — luma gain `ENHANCE_CONTRAST_GAIN = 1.04` around LAB neutral `128`.
-7. **Chroma cleanup** — Gaussian blur on LAB `a`/`b` only (`ENHANCE_CHROMA_SIGMA = 2.0`), then optional chroma gain (`ENHANCE_COLOR_GAIN`).
-8. **Optional stages (off by default)** — second fine-detail unsharp pass (`ENHANCE_EDGE_AMOUNT`, radius `0.6`), cubic upscaling (`ENHANCE_SCALE`).
-9. **Encode** — `simplejpeg` JPEG quality `85`, 4:2:0 chroma, accurate IDCT (`fastdct=False`).
+2. **Separate luma** — BGR → LAB; luma denoise/sharpening and chroma cleanup act on separate channels so colour balance is preserved.
+3. **Non-local means luma denoise** — default `ENHANCE_DENOISE=nlmeans`: `cv2.fastNlMeansDenoising` on the L channel only with `h = ENHANCE_NLM_H = 3.0` and 7×7 template/search windows (OpenCV's default search window of 21 costs ~60 ms per 640×480 frame; 7×7 costs ~10 ms). The legacy `gaussian` and `bilateral` base/detail-coring modes and `none` remain selectable through `ENHANCE_DENOISE`.
+4. **Motion-adaptive temporal blend** — default `ENHANCE_TEMPORAL_ALPHA = 0.55`: compare the denoised luma with the previous denoised output. Pixels whose difference is below `2.0` luma levels blend with weight `alpha`; pixels above `10.0` use the current frame only (linear ramp between): `out = prev·w + cur·(1−w)`, `w = alpha · clip((10 − |cur − prev|) / 8, 0, 1)`. This averages residual grain only where the scene is still. History is dropped after `reset()`, a frame-size change, or a pause longer than `0.2 s` (e.g. nobody was watching Enhanced), so stale frames are never blended in.
+5. **Optional CLAHE** — `ENHANCE_CLAHE_CLIP` (clip limit, fixed `8×8` tiles) is applied to the denoised luma and defaults to `0.0` (off): live multi-frame tests showed positive clip levels brought flat-wall grain straight back (1.43 raw → 1.62 at clip 1.5).
+6. **Thresholded edge sharpening** — a high-threshold unsharp mask on luma (`ENHANCE_USM_RADIUS = 1.4`, `ENHANCE_USM_AMOUNT = 0.60`, gate `T = ENHANCE_USM_THRESHOLD = 3`) restores crispness after denoising: detail below `0.5·T = 1.5` luma levels is ignored (flat-wall grain is not re-amplified), detail above `1.5·T = 4.5` is added fully, with a linear ramp between. In the legacy `gaussian`/`bilateral`/`none` modes, `ENHANCE_USM_RADIUS`/`AMOUNT`/`THRESHOLD` keep their original base/detail-coring or classic-USM meanings.
+7. **Gentle global contrast** — luma gain `ENHANCE_CONTRAST_GAIN = 1.03` around LAB neutral `128`.
+8. **Chroma cleanup** — Gaussian blur on LAB `a`/`b` only (`ENHANCE_CHROMA_SIGMA = 4.0`), then optional chroma gain (`ENHANCE_COLOR_GAIN = 1.0`).
+9. **Optional stages (off by default)** — second fine-detail unsharp pass (`ENHANCE_EDGE_AMOUNT`, radius `0.6`), cubic upscaling (`ENHANCE_SCALE = 1.0`).
+10. **Encode** — `simplejpeg` JPEG quality `88`, 4:2:0 chroma, accurate IDCT (`fastdct=False`).
 
 | Before — raw `/mjpeg` (console default) | After — opt-in enhanced `/mjpeg/enhanced` |
 |:---:|:---:|
 | ![Raw 640x480 frame from the E88 feed](docs/enhance_raw.jpg) | ![Enhanced 640x480 frame with the default settings](docs/enhance_default.jpg) |
-| Raw JPEG · 22,984 B · wall temporal noise 1.12 · wall spatial noise 1.72 | Enhanced · 28,617 B · wall temporal noise 1.08 · wall spatial noise 1.46 |
+| Raw JPEG · 15,854 B · wall temporal noise 1.43 · wall spatial noise 2.02 | Enhanced · 24,508 B · wall temporal noise 0.75 · wall spatial noise 1.15 |
 
-<sub>Actual 640×480 frame (frame 60 of a 133-frame live capture from the E88 feed, not upscaled) processed with the production defaults. The wall grain is lower than raw while wood texture is crisper (wood Laplacian variance 54 → 78 across 45 live frames); the full live evaluation is below. The enhanced view is a display aid, not a substitute for the raw feed when judging obstacles or distances — the console defaults to **Raw** (`/mjpeg`), and enhanced is opt-in via **Video → Enhanced**.</sub>
+<sub>Actual 640×480 frame (frame 45 of a 90-frame live capture from the E88 feed, lights on, 21.9 fps, not upscaled) processed sequentially with the production defaults. Across all 90 frames the wall is far cleaner than raw (temporal noise 1.43 → 0.75, spatial noise 2.02 → 1.15, chroma noise 2.17 → 1.30) while wood slats stay crisp (slat gradient 2.40 → 2.20, strongest frame/outlet edge gradient 53 → 75); the full live evaluation is below. The enhanced view is a display aid, not a substitute for the raw feed when judging obstacles or distances — the console defaults to **Raw** (`/mjpeg`), and enhanced is opt-in via **Video → Enhanced**.</sub>
 
 ![Comparison of the raw frame and enhancement alternatives](docs/enhance_options.jpg)
 
-<sub>Live 45-frame evaluation on the same real 640×480 scene; tiles show frame 60 downscaled to 320×240 for this README. **Enhanced — tuned defaults (best metric score, opt-in)** cuts flat-wall noise below raw (temporal 1.08 vs 1.12, spatial 1.46 vs 1.72, chroma 1.08 vs 1.23) while wood Laplacian variance rises 54 → 78 with no halos (edge gradient 47 → 55); the raw console feed stays the default because residual grain was still visible live. **Old defaults (rejected)**: bilateral + CLAHE 2.0 + USM 0.55 + q82 more than doubled wall temporal noise (2.80), inflated wall spatial noise (2.44) and produced halos (edge gradient 107). **CLAHE 1.5 (rejected)** still pushed wall temporal noise to 2.32 even on the cleaner base. **No coring** kept grain (1.38). **Bilateral base** is slower (4.2 ms) and softer on wood (74). **Second-stage edge 0.3** raises wood detail to 95 but looks crunchier (off by default). **Upscale 1.5×** grows frames to 960×720 and streams to 55 KB without adding detail. **Chroma cleanup off** brings colour noise back (chroma std 1.35).</sub>
+<sub>Live 90-frame evaluation on the same real 640×480 scene (lights on); tiles show frame 45 downscaled to 320×240 for this README. **Enhanced — default** cuts flat-wall noise well below raw (temporal 0.75 vs 1.43, spatial 1.15 vs 2.02, chroma 1.30 vs 2.17) while keeping wood slats (slat gradient 2.20 vs 2.40 raw) and making edges crisper (edge gradient 75 vs 53). **Old Gaussian defaults** barely changed temporal wall grain (1.37) and grain inflated wood Laplacian variance (32.1 vs 23.3 raw). **Spatial NLM only** (no temporal blend) left wall flicker at 1.07 and frames 1.5 KB larger. **NLM h=2** keeps more texture but the wall stays slightly grainier (spatial 1.20); **NLM h=10 (rejected)** smears the slats (slat gradient 1.17, wood Laplacian variance 4.2). **Edge sharpen off** leaves slats soft (slat gradient 1.90, edge gradient 54). **CLAHE 1.5 (rejected)** brings wall grain and halos back (temporal 1.62, edge gradient 117). **Upscale 1.5×** grows frames to 960×720 and the stream to 46 KB without adding detail.</sub>
 
 ### Worker model & fallbacks
 
 - **Raw is never touched** — validated frames go straight to the raw `FrameHub`, recorder and plugins before the enhancer sees a copy. The raw path has no decode, re-encode or overlay. Photo capture and recording also use raw frames.
 - **Dedicated thread, latest frame only** — `FrameEnhancer` runs on its own thread with a single-slot pending buffer. If a new frame arrives while the previous pending frame is still waiting, the old one is overwritten and counted in `skipped_total`; latency cannot build up from queued frames.
-- **Lazy CPU use** — frames are submitted for enhancement only while at least one client is connected to `/mjpeg/enhanced`; raw-only viewers cost zero enhancement CPU.
+- **Lazy CPU use** — frames are submitted for enhancement only while at least one client is connected to `/mjpeg/enhanced`; raw-only viewers cost zero enhancement CPU. Temporal history is dropped after any 0.2 s gap between processed frames, so returning to Enhanced or a stalled stream never blends an old frame.
 - **Per-frame failure isolation** — if enhancement raises, the raw JPEG is published on the enhanced stream for that frame. After 3 consecutive failures (`failed_total`), the pipeline switches the enhanced hub to raw passthrough at runtime (`fallback: true`, `display: "raw"`). With `ENHANCE_ENABLED=false` the worker is not started and both paths serve raw frames.
 - **Stall handling** — after 5 s without frames, both hubs close their MJPEG clients and the console falls back to the **NO LIVE FEED** standby frame. The console's 2 s freshness check uses the raw frame timestamp, so enhanced and raw share the same live/stale state.
 - **Observability** — `/status` exposes `video.display` (`"enhanced"` or `"raw"`), `video.enhancement` (`enabled`, `active`, `fallback`, `processing_ms`, `p95_ms`, `processing_fps`, `processed_total`, `failed_total`, `skipped_total`, `clients`, `settings`, `samples`, `enhanced_frame_age_s`) and per-hub client counts (`mjpeg_clients_raw`, `mjpeg_clients_enhanced`). `PerformanceMonitor` keeps a rolling 100-sample window of processing durations.
 
 ### Research & benchmarks
 
-**Test setup.** Real E88 WiFi_CAM (`192.168.4.153`), **133 consecutive 640×480 frames** captured from the live `/mjpeg` stream (~22 fps, raw JPEG average **22.9 KB**); every 3rd frame (**45 frames over ~2.25 s**) is used for every metric below. The first round of tuning used single static frames and Laplacian/Tenengrad scores, which rewarded the crunchy defaults; judging the live feed needs temporal noise across frames plus region-level detail checks:
+**Test setup.** Real E88 WiFi_CAM (`192.168.4.153`), **90 consecutive 640×480 frames** captured from the live `/mjpeg` stream (~21.9 fps, lights on, raw JPEG average **15.9 KB**); all 90 frames are used for every metric below. Earlier single-frame and Gaussian-coring evaluations missed the problem visible in live playback — residual grain on flat walls — so this round measures temporal noise across consecutive frames plus region-level detail checks:
 
-- **Flat wall** (`y 40:330, x 20:140`) — `wall_t`: temporal std of luma across the 45 frames (lower = less flicker/grain); `wall_s`: mean spatial Laplacian std (lower = less static micro-noise); `wall_ct`: temporal std of LAB chroma (lower = less colour noise).
-- **Wood slats** (`y 110:350, x 380:620`) — `wood_lap`: mean Laplacian variance (higher = more real texture/detail).
-- **Pipe / outlet edge** (`y 20:200, x 120:300`) — `maxgrad`: mean strongest horizontal luma gradient (higher = sharper edges; far above raw = halos/over-sharpening).
-- **Brightness** — `wall_mean` / `wood_mean` (raw 165.3 / 133.9) check that contrast changes don't darken or clip the scene.
+- **Flat wall** (`y 40:320, x 15:200`) — `wall_t`: temporal std of luma across the 90 frames (lower = less flicker/grain); `wall_s`: mean spatial Laplacian std (lower = less static micro-noise); `wall_ct`: temporal std of LAB chroma (lower = less colour noise).
+- **Wood slats** (`y 90:360, x 450:620`) — `slats` (`wood_dy`): mean vertical luma gradient (structure/contrast of the slats; higher = crisper slats); `wood_lap`: mean Laplacian variance (grain also inflates this, so judge alongside slats and visual crops).
+- **Door frame / outlet edge** (`y 20:360, x 230:430`) — `maxgrad`: mean strongest horizontal luma gradient (higher = sharper edges; far above raw = halos/over-sharpening).
+- **Brightness** — wall mean 154.4 → 155.6 and wood mean 67.8 → 66.3 with the 1.03 contrast gain, with no clipping problem (enhanced luma max 215).
 
-Benchmarks ran in WSL2 Ubuntu on an Intel i9-13900KF host with Python 3.15.3, OpenCV 5.1.0, simplejpeg 1.10.1 and NumPy 2.5.5, using the production `FrameEnhancer` via `scratch/bench_live_defaults.py` with OpenCV's default threading (timings vary by ~1 ms with host load). Phone (S22 Plus) browser latency was **not** measured on this host — the numbers are host measurements and should be verified on the target device.
+Benchmarks ran in WSL2 Ubuntu on an Intel i9-13900KF host with Python 3.15.3, OpenCV 5.1.0, simplejpeg 1.10.1 and NumPy 2.5.5, using the production `FrameEnhancer` via `scratch/bench_live_clean.py` with OpenCV's default threading (timings vary by ~1 ms with host load). Phone (S22 Plus) browser latency was **not** measured on this host — the numbers are host measurements and should be verified on the target device.
 
-**Per-operation microbenchmarks (640×480 real frame, 60 runs).**
+**Per-operation microbenchmarks (640×480 real frame, 40 runs).**
 
 | Operation | Mean / p95 ms | Finding |
 |-----------|:-------------:|---------|
-| `simplejpeg` decode → BGR, accurate IDCT (`fastdct=False`, `fastupsample=True`) | 0.38 / 0.45 | Chosen — only ~0.01 ms slower than fastdct |
-| `simplejpeg` decode → BGR, fastdct + fastupsample | 0.37 / 0.43 | Used only by the old-defaults replica |
-| BGR → LAB + split | 0.27 / 0.38 | Separates luma from chroma |
-| Gaussian blur on L, σ 1.6 (base/detail split) | 0.06 / 0.15 | Chosen base — ~25× faster than bilateral |
-| Bilateral filter on L, d=7, σc=25, σs=7 | 1.49 / 1.70 | Optional edge-preserving base (`denoise=bilateral`); slower, softer wood |
-| CLAHE on L, 8×8 tiles, clip 1.5 | 0.13 / 0.40 | Cheap, but off by default — amplifies wall grain |
-| Chroma Gaussian on a/b, σ 2.0 | 0.30 / 0.51 | Chosen — cuts colour noise |
-| `fastNlMeansDenoising` L-only, h=3, 7×7 | 9.97 / 10.61 | Rejected — >3× the whole production chain |
-| `fastNlMeansDenoisingColored`, h=3, 7×7 | 25.5 / 25.9 | Rejected — >9× the whole production chain |
-| `edgePreservingFilter` (RECURS, σs=30, σr=0.2) | 6.78 / 7.22 | Rejected — slow, no visible gain over Gaussian/coring |
-| LAB → BGR + merge | 0.34 / 0.44 | Recombines luma and chroma |
-| `simplejpeg` encode, q85, 4:2:0, accurate IDCT | 0.41 / 0.51 | Chosen — 29,279 B on the test frame |
-| `simplejpeg` encode, q85, 4:2:0, fastdct | 0.41 / 0.50 | No speed gain, so accurate IDCT is kept |
-| `simplejpeg` encode, q82, 4:2:0, fastdct | 0.39 / 0.41 | 24,968 B — smaller, slightly noisier wall/chroma (sweep below) |
+| `simplejpeg` decode → BGR, accurate IDCT (`fastdct=False`, `fastupsample=True`) | 0.33 / 0.34 | Accurate libjpeg-turbo decode |
+| BGR → LAB + split | 0.25 / 0.27 | Separates luma from chroma |
+| `fastNlMeansDenoising` L-only, h=3, 7×7 template / 7×7 search | 9.87 / 10.07 | Chosen — cuts flat-wall grain while keeping edges |
+| `fastNlMeansDenoising` L-only, h=3, 7×7 template / 21 search (OpenCV default) | 59.93 / 61.16 | Rejected — 6× slower, overruns the 40 ms frame interval |
+| Gaussian blur on L, σ 1.4 (edge-sharpen base) | 0.11 / 0.15 | Cheap; forms the detail layer for thresholded sharpening |
+| Chroma Gaussian on a/b, σ 4.0 | 1.00 / 1.27 | Chosen — removes colour flicker |
+| LAB → BGR + merge | 0.51 / 0.54 | Recombines luma and chroma |
+| `simplejpeg` encode, q88, 4:2:0, accurate IDCT | 0.39 / 0.42 | Chosen — accurate IDCT encode |
 
-**Live multi-frame ablation (45 frames; default OpenCV threading, 640×480, production `FrameEnhancer`).**
+On the denoised frame-45 test frame, a fresh q88 encode is 26,114 B with 4:2:0 versus 32,050 B with 4:2:2 (+~6 KB, ~23% larger); 4:2:0 matches the drone's own chroma layout.
 
-| Configuration | Mean / p95 ms | Avg bytes | wall_t | wall_s | wall_ct | wood_lap | maxgrad | Verdict |
-|---------------|:-------------:|:---------:|:------:|:------:|:-------:|:--------:|:-------:|---------|
-| Raw `/mjpeg` | — | 22,938 | 1.12 | 1.72 | 1.23 | 54.1 | 47 | Reference |
-| **Default (chosen)** | **2.88 / 3.40** | 28,577 | **1.08** | **1.46** | **1.08** | 77.9 | 55 | Cleaner wall than raw, crisper wood, no halos |
-| Old defaults (bilateral + CLAHE 2.0 + USM 0.55 + q82) | 3.34 / 3.60 | 34,278 | 2.80 | 2.44 | 1.55 | 129.5 | 107 | Rejected — ~2.5× wall grain, halos, heavy wood |
-| CLAHE 1.5 on new chain | 3.23 / 3.84 | 33,973 | 2.32 | 2.08 | 1.05 | 96.6 | 65 | Rejected — wall grain comes straight back |
-| CLAHE 0.5 on new chain | 3.21 / 3.84 | 30,606 | 1.50 | 1.69 | 1.07 | 83.3 | 58 | Rejected — still noisier than raw |
-| Bilateral base (`denoise=bilateral`) | 4.17 / 4.54 | 28,510 | 1.09 | 1.47 | 1.08 | 73.8 | 53 | Slower and softer on wood |
-| No coring (`denoise=none`) | 2.83 / 3.17 | 29,520 | 1.38 | 1.96 | 1.09 | 76.7 | 55 | Flat-wall grain kept |
-| Second-stage edge 0.3 | 2.90 / 3.29 | 28,968 | 1.09 | 1.48 | 1.08 | 95.2 | 61 | Raises wood detail but looks crunchier — optional, off |
-| Upscale 1.5× (960×720) | 4.16 / 4.46 | 54,911 | 1.12 | 1.29 | 1.19 | 45.2 | 10 | No new detail; metrics drop at larger pixel scale |
-| Chroma cleanup off (`chroma_sigma=0`) | 2.34 / 2.72 | 29,038 | 1.07 | 1.46 | 1.35 | 77.6 | 55 | Colour noise/flicker returns |
-| Contrast 1.0 | 2.67 / 3.09 | 28,238 | 1.04 | 1.44 | 1.09 | 73.6 | 54 | Slightly flatter — 1.04 chosen |
-| Detail boost 0.10 | 2.79 / 3.06 | 28,195 | 1.08 | 1.44 | 1.08 | 70.5 | 53 | Softer wood |
-| Detail boost 0.35 | 2.85 / 3.26 | 29,088 | 1.09 | 1.49 | 1.08 | 93.1 | 60 | Approaches the crunchy look |
+**Live multi-frame ablation (all 90 frames; default OpenCV threading, 640×480, production `FrameEnhancer`).**
 
-A **JPEG quality sweep** on the same 45 frames (80 / 82 / 85 / 88 → 25.0 / 26.3 / 28.6 / 31.7 KB): q85 has the lowest flat-wall temporal luma and chroma noise (1.08 / 1.08 vs 1.10 / 1.10 at q82 and 1.10 / 1.16 at q80); q88 adds ~3 KB with no gain (1.09 / 1.10). On the single test frame, 4:2:0 at q85 is 29,279 B vs 36,097 B for 4:2:2.
+| Configuration | Mean / p95 ms | Avg bytes | wall_t | wall_s | wall_ct | wood_lap | slats | maxgrad | Verdict |
+|---------------|:-------------:|:---------:|:------:|:------:|:-------:|:--------:|:-----:|:-------:|---------|
+| Raw `/mjpeg` | — | 15,884 | 1.43 | 2.02 | 2.17 | 23.3 | 2.40 | 53 | Reference |
+| **Default (chosen)** | **14.19 / 14.89** | 24,545 | **0.75** | **1.15** | **1.30** | 19.6 | 2.20 | 75 | Clean wall, slats and edges crisp |
+| Old Gaussian defaults (coring, q85) | 2.76 / 3.03 | 23,913 | 1.37 | 1.81 | 1.67 | 32.1 | 2.60 | 63 | Rejected — temporal grain barely changed |
+| Spatial NLM only (`temporal_alpha=0`) | 13.65 / 14.29 | 26,023 | 1.07 | 1.29 | 1.29 | 22.3 | 2.34 | 75 | Cleaner, but wall flicker remains; larger frames |
+| NLM h=2 (gentler) | 14.24 / 15.10 | 25,857 | 0.78 | 1.20 | 1.30 | 26.2 | 2.45 | 75 | More texture, slightly grainier wall |
+| NLM h=4 | 14.12 / 14.76 | 23,658 | 0.74 | 1.14 | 1.30 | 15.6 | 1.99 | 73 | Slightly softer slats |
+| NLM h=8 | 14.39 / 15.07 | 21,663 | 0.74 | 1.13 | 1.30 | 6.2 | 1.34 | 67 | Rejected — slats smeared |
+| NLM h=10 | 14.18 / 14.81 | 21,113 | 0.73 | 1.13 | 1.30 | 4.2 | 1.17 | 65 | Rejected — over-smoothed slats |
+| Edge sharpen off (`usm_amount=0`) | 13.48 / 14.17 | 23,292 | 0.75 | 1.15 | 1.30 | 11.5 | 1.90 | 54 | Slats and frame edges soft |
+| CLAHE 1.5 | 14.70 / 15.47 | 36,663 | 1.62 | 1.84 | 1.29 | 101.1 | 5.43 | 117 | Rejected — wall grain and halos return |
+| Chroma cleanup off (`chroma_sigma=0`) | 12.96 / 13.59 | 24,817 | 0.78 | 1.23 | 2.30 | 19.7 | 2.20 | 75 | Colour noise/flicker returns |
+| Upscale 1.5× (960×720) | 15.28 / 15.76 | 47,494 | 0.73 | 0.99 | 1.31 | 26.7 | 0.61 | 45 | No new detail; pixel-scale metrics not comparable |
+| Quality 85 | 14.09 / 14.68 | 21,170 | 0.75 | 1.07 | 1.26 | 19.6 | 2.19 | 75 | Saves ~3.4 KB; slightly more edge ringing in 4× crops |
+| Quality 90 | 14.18 / 14.80 | 27,362 | 0.74 | 1.17 | 1.33 | 19.6 | 2.20 | 75 | +2.8 KB with no visible gain |
 
-**Live real-drone smoke test** (server running these defaults; `scratch/bench_stream.py http://127.0.0.1:8000 8` read `/mjpeg` and `/mjpeg/enhanced` concurrently for 8 s from the connected E88): raw **177 frames / 22.1 fps**, 640×480, avg **15.8 KB** (15.6–16.0 KB), 0 errors; enhanced **177 frames / 22.1 fps**, 640×480, avg **23.7 KB** (23.3–24.0 KB), 0 errors. Server `/status` during the run (3 enhanced clients: the bench plus two open console tabs): processed_total 15,828, failed 0, skipped 0, rolling processing mean **4.46 ms** / p95 **4.59 ms** at **21.7 processing fps**; after the run: processed_total 15,984, mean **4.04 ms** / p95 **4.39 ms**, processing fps 21.2, still 0 failed and 0 skipped (isolated `FrameEnhancer` runs are faster at 2.88 ms mean above). The isolated fake-drone test at **25 fps** (close to the real feed's ~22 fps and 25 Hz control cadence) likewise delivered **25.0 fps on both streams** (125 frames in 5 s, 0 errors, 0 failed / 0 skipped, processing mean 4.01 ms / p95 4.26 ms after the run, 24.6 processing fps). Raw frames stay byte-for-byte the validated UDP payloads; the raw hub never waits on the enhancer.
+A **JPEG quality check** on the same 90 frames (q85 / q88 / q90 → 21.2 / 24.5 / 27.4 KB): q85 saves ~3.4 KB per frame but shows slightly more ringing on hard edges in 4× crops, while q90 adds ~2.8 KB with no visible gain, so q88 is kept.
+
+**Motion / ghosting check.** On an 8-frame synthetic 3 px/frame pan of a real frame, the production temporal blend (alpha 0.55) compared with spatial-only production output differed by only **0.84–0.86 luma levels MAE, p99 3.0, max 9–12** at pan frames 2, 4 and 7: moving edges exceed the 10-level motion threshold and take the current frame, so trails stay well below visibility. On the real static captures the temporal blend cut wall temporal noise from 1.07 (spatial NLM only) to 0.75 and average frame size from 26.0 KB to 24.5 KB for ~0.5 ms extra.
+
+**Live real-drone smoke test** (server restarted with these defaults; `scratch/bench_stream.py http://127.0.0.1:8000 8` read `/mjpeg` and `/mjpeg/enhanced` concurrently for 8 s from the connected E88, with two console tabs watching raw): raw **177 frames / 22.1 fps**, 640×480, avg **15.8 KB** (15,623–16,031 B), 0 errors; enhanced **176 frames / 22.0 fps**, 640×480, avg **24.2 KB** (23,943–25,910 B), 0 errors. Server `/status` after the run: processed_total 177, failed 0, skipped 0, rolling processing mean **14.43 ms** / p95 **15.63 ms** at 23.3 processing fps (isolated `FrameEnhancer` runs faster at 14.19 ms mean above). The isolated fake-drone test at **25 fps** (close to the real feed's ~22 fps and 25 Hz control cadence) likewise delivered **25.0 fps on both streams** (125 frames in 5 s, 0 errors, 0 failed / 0 skipped, processing mean 14.45 ms / p95 15.22 ms after the run, 26.0 processing fps). Raw frames stay byte-for-byte the validated UDP payloads; the raw hub never waits on the enhancer.
 
 ### Why these defaults
 
-- **No upscaling** — the feed is natively 640×480; 1.5× upscaling grew the stream from 28.6 KB to 54.9 KB, took 4.2 ms instead of 2.9 ms and spread the same detail over 2.25× more pixels (wood pixel-scale Laplacian variance fell 78 → 45 without adding information). `ENHANCE_SCALE` remains available if a larger display frame is wanted.
-- **CLAHE off by default (`ENHANCE_CLAHE_CLIP=0`)** — the design note recommended CLAHE, and it is cheap (0.13 ms), but live multi-frame testing showed it is the main grain amplifier on this feed: the old defaults (bilateral + CLAHE 2.0 + USM 0.55) pushed flat-wall temporal noise from 1.12 to 2.80, wall spatial noise from 1.72 to 2.44, and produced halos around the pipe/outlet (maxgrad 47 → 107). Moving CLAHE onto the smooth base and dropping its clip to 1.5 still gave wall_t 2.32; clip 0.5 still 1.50 vs 1.12 raw. (16-bit CLAHE and structure-masked CLAHE were also tried in `scratch/experiment_enhance*.py`; both still raised wall noise.) It stays implemented and configurable for other scenes, but the shipped default is off.
-- **Smooth Gaussian base + soft noise coring over bilateral or NLM** — Gaussian σ1.6 costs 0.06 ms vs 1.49 ms for bilateral; the detail layer is then coring-gated (removed below 1.0 luma level, full above 3.0), so sensor/JPEG grain is discarded before surviving detail is boosted by 1.20. Result: flat-wall temporal noise (1.08) and spatial noise (1.46) are both lower than raw (1.12 / 1.72), while wood detail rises 54 → 78 and the pipe gradient rises 47 → 55 without old-default halos (107). Bilateral base was slower and softer on wood (73.8); `denoise=none` skipped coring and left wall temporal noise at 1.38. NLM (10 ms L-only, 25.5 ms colour) would take 22–57% of the 45 ms frame interval on its own.
-- **Detail boost 0.20 and no second sharpening pass** — 0.10 barely lifts wood (70.5); 0.35 raises wood Laplacian variance to 93.1 but drifts toward the crunchy look. `ENHANCE_EDGE_AMOUNT=0.0` keeps the optional radius-0.6 pass off: at 0.3 it scored higher on paper (wood 95.2) but looked crunchier.
-- **Gentle contrast 1.04 + LAB chroma cleanup** — contrast lifts wall/wood means by only ~1 level (165.3 → 166.6, 133.9 → 134.0); Gaussian σ2.0 on LAB `a`/`b` cuts wall chroma temporal noise from 1.23 (raw) to 1.08 (and 1.35 with cleanup off) for 0.30 ms. Optional chroma gain stays 1.0 to preserve colour balance.
-- **Accurate IDCT, q85, 4:2:0, 640×480** — accurate decode/encode costs no measurable time over fastdct in our microbenchmarks (0.38 / 0.41 ms vs 0.37 / 0.41 ms) and avoids extra IDCT approximation error on fine wall grain. Output averages 28.6 KB vs 22.9 KB raw and 34.3 KB for the old defaults; 4:2:2 would add ~7 KB per frame with no visible benefit.
-- **Separate worker + latest-frame slot** — processing is ~2.9 ms mean / 3.4 ms p95 against ~45 ms between frames (more than 12× headroom); if the worker falls behind, the single-slot buffer drops stale frames instead of adding delay. Raw `/mjpeg` never waits on the enhancer, and enhancement failures fall back to raw instead of interrupting the feed.
+- **No upscaling** — the feed is natively 640×480; 1.5× upscaling grew the stream from 24.5 KB to 47.5 KB, took 15.3 ms instead of 14.2 ms and spread the same detail over 2.25× more pixels without adding information. `ENHANCE_SCALE` remains available if a larger display frame is wanted.
+- **Non-local means luma denoise with 7×7 search, h=3** — the earlier default rejected NLM because OpenCV's default 21-pixel search window costs ~60 ms per frame. A 7×7 template/search window cuts that to ~10 ms and keeps the whole chain at ~14 ms, about one third of the 45 ms frame interval at 22 fps. h=3 is the texture/noise balance: h=2 leaves more wall grain (`wall_s` 1.20 vs 1.15) and larger frames (25.9 KB); h=4 softens the slats (`slats` 1.99 vs 2.20, `wood_lap` 15.6 vs 19.6); h=8 and h=10 smear them (`slats` 1.34 / 1.17, `wood_lap` 6.2 / 4.2). Denoising luma only keeps chroma cleanup dedicated and avoids the ~25 ms cost of `fastNlMeansDenoisingColored`.
+- **Motion-adaptive temporal blend (alpha 0.55, gate 2–10 luma levels)** — spatial NLM alone left flat-wall temporal noise at 1.07 (spatial 1.29) and grew frames to 26.0 KB. Blending residual static grain with the previous denoised output drops `wall_t` to 0.75 and `wall_s` to 1.15 while frames shrink to 24.5 KB. Pixels that move more than 10 luma levels use the current frame only (ghost test above: 0.84–0.86 MAE), and history resets after a 0.2 s pause so returning to Enhanced never blends stale content.
+- **Thresholded edge sharpening (radius 1.4, amount 0.60, threshold 3)** — with sharpening off, denoising leaves slats soft (`slats` 1.90, `maxgrad` 54 — no sharper than raw 53, `wood_lap` 11.5). Adding the gated mask restores slats (2.20, `wood_lap` 19.6) and frame/outlet edges (`maxgrad` 75) for ~0.7 ms with no change in wall noise (0.75 / 1.15). Because detail below 1.5 luma levels is ignored, flat-wall grain is not re-amplified; compared with raw, `maxgrad` rises 53 → 75 rather than the old-defaults / CLAHE halo territory (~107–117).
+- **CLAHE off by default (`ENHANCE_CLAHE_CLIP=0`)** — live multi-frame testing shows it is the main grain amplifier on this feed: clip 1.5 pushes flat-wall temporal noise above raw (1.43 → 1.62), adds halos (`maxgrad` 53 → 117), inflates wood variance (23.3 → 101.1) and grows frames to 36.7 KB. It stays implemented and configurable for other scenes, but the shipped default is off.
+- **Gentle contrast 1.03 + LAB chroma cleanup σ4.0** — contrast keeps wall/wood means close to raw (154.4 → 155.6, 67.8 → 66.3). Gaussian σ4.0 on LAB `a`/`b` cuts wall chroma temporal noise from 2.30 (cleanup off) to 1.30 (raw 2.17) for ~1.0 ms. Optional chroma gain stays 1.0 to preserve colour balance.
+- **Second sharpening pass off** — the main gated mask already restores slat and edge crispness, so `ENHANCE_EDGE_AMOUNT` remains off by default (earlier rounds found the extra radius-0.6 pass made the image crunchier).
+- **Accurate IDCT, q88, 4:2:0, 640×480** — accurate libjpeg-turbo decode/encode (0.33 / 0.39 ms on the test frame) avoids extra IDCT approximation error on fine detail; q88 / 4:2:0 is the quality/size balance (output averages 24.5 KB vs 15.9 KB raw; 4:2:2 would add ~6 KB per frame with no visible benefit).
+- **Separate worker + latest-frame slot** — processing is ~14.2 ms mean / 14.9 ms p95 against ~45 ms between frames (~3× headroom at 22 fps, still comfortable at 25 fps); if the worker falls behind, the single-slot buffer drops stale frames instead of adding delay. Raw `/mjpeg` never waits on the enhancer, and enhancement failures fall back to raw instead of interrupting the feed.
 
 ## 🎮 Controls
 
@@ -318,8 +323,9 @@ readouts, quadrants and a wider controls drawer on desktop monitors:
 
 - **Full-screen live video (raw by default)** — the console plays the
   untouched `/mjpeg` stream, which fills the viewport. The drawer's **Video**
-  toggle can opt into **Enhanced** (`/mjpeg/enhanced`) or return to **Raw**
-  (`/mjpeg`, the default). Phones and tablets keep the 4:3 feed
+  toggle can opt into **Enhanced** (`/mjpeg/enhanced`, the cleaned NLM +
+  temporal display stream) or return to **Raw** (`/mjpeg`, the default).
+  Phones and tablets keep the 4:3 feed
   uncropped; on wide desktop screens it fills the display edge to edge. While
   no validated live frames are arriving (or after the stream stalls for 2 s),
   a simulated standby frame reading **NO LIVE FEED** is shown; the live feed
@@ -353,7 +359,8 @@ OpenCV.
 
 > [!NOTE]
 > Use **Raw** (or `/mjpeg`) when judging obstacles or distances; the enhanced
-> stream is a sharper display for piloting, not a measurement reference.
+> stream is a cleaner, sharper display for piloting, not a measurement
+> reference.
 
 ## 🔌 API
 
@@ -466,19 +473,21 @@ template.
 
 These control the enhanced display stream only; raw `/mjpeg` frames are always
 untouched. Out-of-range values are clamped and invalid `ENHANCE_DENOISE`
-values fall back to `gaussian`.
+values fall back to `nlmeans`.
 
 | Variable | Default | Range / choices | Description |
 |----------|---------|-----------------|-------------|
 | `ENHANCE_ENABLED` | `true` | `true` / `false` | Start the enhancer worker; when `false`, both streams serve raw frames |
-| `ENHANCE_QUALITY` | `85` | 60–95 | Output JPEG quality |
-| `ENHANCE_DENOISE` | `gaussian` | `gaussian`, `bilateral`, `none` | Luma base filter: Gaussian σ=`ENHANCE_USM_RADIUS` (default), edge-preserving bilateral, or no base/detail split |
-| `ENHANCE_CLAHE_CLIP` | `0.0` | 0–8 (`0` disables) | CLAHE clip limit applied to the smooth base (fixed 8×8 tile grid); off by default because it amplified wall grain |
-| `ENHANCE_USM_RADIUS` | `1.6` | 0.3–5.0 | Gaussian base/detail split radius (and classic USM radius when `denoise=none`) |
-| `ENHANCE_USM_AMOUNT` | `0.20` | 0–2.0 (`0` = no boost) | Detail boost above the noise floor: cored detail × (`1 + amount`) |
-| `ENHANCE_USM_THRESHOLD` | `2` | 0–30 | Soft coring gate: detail below `0.5×T` is removed, above `1.5×T` kept fully (`T=2` → 1.0–3.0 luma levels); `0` disables coring |
-| `ENHANCE_CHROMA_SIGMA` | `2.0` | 0–6.0 (`0` disables) | Gaussian blur on LAB `a`/`b` chroma channels |
-| `ENHANCE_CONTRAST_GAIN` | `1.04` | 0.8–1.3 | Gentle global luma contrast around neutral 128 |
+| `ENHANCE_QUALITY` | `88` | 60–95 | Output JPEG quality |
+| `ENHANCE_DENOISE` | `nlmeans` | `nlmeans`, `gaussian`, `bilateral`, `none` | Default non-local means luma denoise + temporal blend; legacy modes keep Gaussian/bilateral base/detail coring or the plain optional-CLAHE/USM path |
+| `ENHANCE_NLM_H` | `3.0` | 0–20 (`0` disables NLM) | Non-local means luma strength (`h`; fixed 7×7 template/search windows) |
+| `ENHANCE_TEMPORAL_ALPHA` | `0.55` | 0–0.9 (`0` disables) | Max blend weight of the previous denoised luma for still pixels (motion gate 2–10 luma levels; history resets after a 0.2 s gap) |
+| `ENHANCE_CLAHE_CLIP` | `0.0` | 0–8 (`0` disables) | CLAHE clip limit (fixed 8×8 tile grid) applied after denoise in `nlmeans` mode or to the base in legacy modes; off by default because it amplified wall grain |
+| `ENHANCE_USM_RADIUS` | `1.4` | 0.3–5.0 | Thresholded edge-sharpen Gaussian radius (in legacy `gaussian` mode also the base radius; classic USM radius in `none`) |
+| `ENHANCE_USM_AMOUNT` | `0.60` | 0–2.0 (`0` = no boost) | Edge-sharpen strength in `nlmeans` mode; legacy `gaussian`/`bilateral` modes treat it as detail boost × (`1 + amount`) |
+| `ENHANCE_USM_THRESHOLD` | `3` | 0–30 | Edge-sharpen gate: detail below `0.5×T` ignored, above `1.5×T` full (`T=3` → 1.5–4.5 luma levels); `0` disables the gate (legacy soft-coring threshold in `gaussian`/`bilateral`; classic gate in `none`) |
+| `ENHANCE_CHROMA_SIGMA` | `4.0` | 0–6.0 (`0` disables) | Gaussian blur on LAB `a`/`b` chroma channels |
+| `ENHANCE_CONTRAST_GAIN` | `1.03` | 0.8–1.3 | Gentle global luma contrast around neutral 128 |
 | `ENHANCE_EDGE_AMOUNT` | `0.0` | 0–1.5 (`0` disables) | Optional second fine-detail unsharp pass (radius 0.6) |
 | `ENHANCE_COLOR_GAIN` | `1.0` | 0.5–1.6 | Optional LAB chroma gain around neutral 128 |
 | `ENHANCE_SCALE` | `1.0` | 1.0–2.0 | Optional cubic upscale; `1.0` keeps the native 640×480 frame |

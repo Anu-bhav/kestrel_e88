@@ -1,12 +1,13 @@
 """Build README enhancement images from real captured E88 live frames.
 
-Input : /tmp/kestrel_bench/live_raw/frame_*.jpg (133 real frames saved from
-        the main /mjpeg stream while the drone was streaming)
+Input : /tmp/kestrel_bench/live_now/frame_*.jpg (90 consecutive real frames
+        saved from the main /mjpeg stream, 21.9 fps, lights on)
 Output: docs/enhance_raw.jpg, docs/enhance_default.jpg, docs/enhance_options.jpg
 
-The before/after files are byte-exact frames (raw capture and the output of
-the production FrameEnhancer() default). The options grid downscales eight
-320x240 tiles and labels each with measured live-frame metrics.
+The before/after files are byte-exact frame 45 (raw capture and the output of
+the production FrameEnhancer() default after sequentially processing frames
+0..45, matching live streaming). The options grid downscales nine 320x240
+tiles and labels each with measured live-frame metrics.
 
 Run from the repo root:  .venv/bin/python scratch/make_readme_images.py
 """
@@ -16,7 +17,6 @@ from __future__ import annotations
 import shutil
 import statistics
 import sys
-import time
 from pathlib import Path
 
 import cv2
@@ -31,68 +31,43 @@ from kestrel_e88.services.enhance import FrameEnhancer  # noqa: E402
 
 BENCH = Path("/tmp/kestrel_bench")
 DOCS = ROOT / "docs"
-RAW_FILES = sorted((BENCH / "live_raw").glob("frame_*.jpg"))
-SAMPLE = [f.read_bytes() for f in RAW_FILES[::3]]  # 45 frames, matches benchmarks
-HERO_INDEX = 60  # frame_060.jpg for the large before/after pair
+RAW_FILES = sorted((BENCH / "live_now").glob("frame_*.jpg"))
+RAW = [f.read_bytes() for f in RAW_FILES]
+HERO_INDEX = 45  # frame_045.jpg for the before/after pair and grid tiles
 
-WALL = (slice(40, 330), slice(20, 140))
-WOOD = (slice(110, 350), slice(380, 620))
-PIPE = (slice(20, 200), slice(120, 300))
+WALL = (slice(40, 320), slice(15, 200))
+WOOD = (slice(90, 360), slice(450, 620))
+EDGE = (slice(20, 360), slice(230, 430))
 
 
 def decode(data: bytes) -> np.ndarray:
     return simplejpeg.decode_jpeg(data, colorspace="BGR", fastdct=False, fastupsample=True)
 
 
-def old_defaults(data: bytes) -> bytes:
-    """Exact replica of the first (grainy) enhancement defaults."""
-    bgr = simplejpeg.decode_jpeg(data, colorspace="BGR", fastdct=True, fastupsample=True)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
-    luma, a_ch, b_ch = cv2.split(lab)
-    luma = cv2.bilateralFilter(luma, 5, 25, 5)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    luma = clahe.apply(luma)
-    blur = cv2.GaussianBlur(luma, (0, 0), 1.0)
-    sharp = cv2.addWeighted(luma, 1.55, blur, -0.55, 0)
-    mask = cv2.absdiff(sharp, luma) >= 2
-    luma = np.where(mask, sharp, luma).astype(np.uint8)
-    out = cv2.cvtColor(cv2.merge([luma, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-    return simplejpeg.encode_jpeg(
-        out, quality=82, colorspace="BGR", colorsubsampling="420", fastdct=True
-    )
-
-
 def live_metrics(outputs: list[bytes]) -> dict[str, float]:
-    """Metrics over a list of same-size output JPEGs for the 45 live frames."""
-    wall_l, woods, grads = [], [], []
+    """Metrics over a list of same-size output JPEGs for all live frames."""
+    wall_l, woods, grads, wood_dy = [], [], [], []
     for data in outputs:
         g = cv2.cvtColor(decode(data), cv2.COLOR_BGR2GRAY).astype(np.float32)
         wall_l.append(g[WALL])
         woods.append(g[WOOD])
-        grads.append(float(np.abs(np.diff(g[PIPE], axis=1)).max()))
+        grads.append(float(np.abs(np.diff(g[EDGE], axis=1)).max()))
+        wood_dy.append(float(np.abs(np.diff(g[WOOD], axis=0)).mean()))
     ws = np.stack(wall_l)
     return {
         "wall_t": float(ws.std(axis=0).mean()),
+        "wall_s": float(np.mean([cv2.Laplacian(w, cv2.CV_32F).std() for w in ws])),
         "wood_lap": float(np.mean([cv2.Laplacian(w, cv2.CV_32F).var() for w in woods])),
+        "wood_dy": float(statistics.fmean(wood_dy)),
         "maxgrad": float(np.mean(grads)),
         "bytes": statistics.fmean(len(o) for o in outputs),
     }
 
 
-def run_variant(fn, hero: bytes) -> tuple[dict[str, float], bytes]:
-    for data in SAMPLE[:3]:
-        fn(data)
-    times, outs = [], []
-    for data in SAMPLE:
-        t0 = time.perf_counter()
-        out = fn(data)
-        times.append((time.perf_counter() - t0) * 1000.0)
-        outs.append(out)
-    ordered = sorted(times)
-    metrics = live_metrics(outs)
-    metrics["mean_ms"] = statistics.fmean(times)
-    metrics["p95_ms"] = ordered[min(len(ordered) - 1, round(0.95 * (len(ordered) - 1)))]
-    return metrics, fn(hero)
+def run_variant(make_enhancer) -> tuple[dict[str, float], list[bytes]]:
+    enhancer = make_enhancer()
+    outs = [enhancer.enhance_jpeg(data) for data in RAW]
+    return live_metrics(outs), outs
 
 
 def tile(
@@ -124,7 +99,7 @@ def tile(
         stats,
         (10, th + 52),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.36,
+        0.35,
         (150, 200, 255),
         1,
         cv2.LINE_AA,
@@ -134,98 +109,116 @@ def tile(
 
 def main() -> None:
     if not RAW_FILES:
-        raise SystemExit("no live raw frames found in /tmp/kestrel_bench/live_raw")
-    hero_raw = RAW_FILES[HERO_INDEX].read_bytes()
+        raise SystemExit("no live raw frames found in /tmp/kestrel_bench/live_now")
+    hero_raw = RAW[HERO_INDEX]
     DOCS.mkdir(exist_ok=True)
 
-    default = FrameEnhancer().enhance_jpeg(hero_raw)
+    default_metrics, default_outs = run_variant(lambda: FrameEnhancer())
+    default = default_outs[HERO_INDEX]
     shutil.copyfile(RAW_FILES[HERO_INDEX], DOCS / "enhance_raw.jpg")
     (DOCS / "enhance_default.jpg").write_bytes(default)
-    print(f"hero raw frame_{HERO_INDEX:03d}.jpg: {len(hero_raw)} B -> default {len(default)} B")
+    print(
+        f"hero raw frame_{HERO_INDEX:03d}.jpg: {len(hero_raw)} B -> default {len(default)} B; "
+        f"wall_t={default_metrics['wall_t']:.2f} wall_s={default_metrics['wall_s']:.2f} "
+        f"wood_lap={default_metrics['wood_lap']:.1f} wood_dy={default_metrics['wood_dy']:.2f} "
+        f"maxgrad={default_metrics['maxgrad']:.0f}"
+    )
 
-    default_enhancer = FrameEnhancer()
     specs = [
         (
             "Enhanced — default",
-            "clean wall, crisp edges, no halos",
-            lambda d: default_enhancer.enhance_jpeg(d),
+            "clean wall; wood slats stay crisp",
+            lambda: FrameEnhancer(),
             (167, 243, 167),
         ),
         (
-            "Old defaults (rejected)",
-            "grainy wall, halos around pipes",
-            old_defaults,
+            "Old Gaussian defaults",
+            "barely cut temporal wall grain",
+            lambda: FrameEnhancer(
+                EnhancementSettings(
+                    quality=85,
+                    denoise="gaussian",
+                    usm_radius=1.6,
+                    usm_amount=0.20,
+                    usm_threshold=2,
+                    chroma_sigma=2.0,
+                    contrast_gain=1.04,
+                )
+            ),
             (130, 140, 255),
+        ),
+        (
+            "Spatial NLM only",
+            "no temporal blend; wall grain stays",
+            lambda: FrameEnhancer(EnhancementSettings(temporal_alpha=0.0)),
+            (235, 235, 235),
+        ),
+        (
+            "NLM h=2 (gentler)",
+            "keeps more texture, slightly grainy",
+            lambda: FrameEnhancer(EnhancementSettings(nlmeans_h=2.0)),
+            (235, 235, 235),
+        ),
+        (
+            "NLM h=10 (rejected)",
+            "over-smoothed wood slats",
+            lambda: FrameEnhancer(EnhancementSettings(nlmeans_h=10.0)),
+            (130, 140, 255),
+        ),
+        (
+            "Edge sharpen off",
+            "soft slats and frame edges",
+            lambda: FrameEnhancer(EnhancementSettings(usm_amount=0.0)),
+            (235, 235, 235),
         ),
         (
             "CLAHE 1.5 (rejected)",
-            "tile banding + grain come back",
-            lambda d: FrameEnhancer(EnhancementSettings(clahe_clip=1.5)).enhance_jpeg(d),
+            "wall grain + halos come back",
+            lambda: FrameEnhancer(EnhancementSettings(clahe_clip=1.5)),
             (130, 140, 255),
-        ),
-        (
-            "No coring (denoise=none)",
-            "wall noise stays, edges sharpened",
-            lambda d: FrameEnhancer(EnhancementSettings(denoise="none")).enhance_jpeg(d),
-            (130, 140, 255),
-        ),
-        (
-            "Bilateral base",
-            "alternative edge-aware base layer",
-            lambda d: FrameEnhancer(EnhancementSettings(denoise="bilateral")).enhance_jpeg(d),
-            (235, 235, 235),
-        ),
-        (
-            "Second-stage edge 0.3",
-            "crisper wood; crunchier, off by default",
-            lambda d: FrameEnhancer(EnhancementSettings(edge_amount=0.3)).enhance_jpeg(d),
-            (235, 235, 235),
         ),
         (
             "Upscale 1.5x",
             "larger stream, no new real detail",
-            lambda d: FrameEnhancer(EnhancementSettings(scale=1.5)).enhance_jpeg(d),
-            (235, 235, 235),
-        ),
-        (
-            "Chroma cleanup off",
-            "colour noise stays visible on wall",
-            lambda d: FrameEnhancer(EnhancementSettings(chroma_sigma=0.0)).enhance_jpeg(d),
+            lambda: FrameEnhancer(EnhancementSettings(scale=1.5)),
             (235, 235, 235),
         ),
     ]
 
-    raw_metrics = live_metrics([f.read_bytes() for f in sorted(RAW_FILES)[::3]])
-    raw_metrics["mean_ms"] = 0.0
-    raw_tiles = [
+    raw_metrics = live_metrics(RAW)
+    print(
+        f"raw: bytes={raw_metrics['bytes']:.0f} wall_t={raw_metrics['wall_t']:.2f} "
+        f"wall_s={raw_metrics['wall_s']:.2f} wood_lap={raw_metrics['wood_lap']:.1f} "
+        f"wood_dy={raw_metrics['wood_dy']:.2f} maxgrad={raw_metrics['maxgrad']:.0f}"
+    )
+
+    def stats_line(m: dict[str, float]) -> str:
+        return (
+            f"{m['bytes'] / 1024:.1f} KB · wall {m['wall_t']:.2f} · "
+            f"slats {m['wood_dy']:.2f}"
+        )
+
+    tiles = [
         tile(
             decode(hero_raw),
             "Raw /mjpeg (reference)",
-            "untouched; switch to Raw to judge distance",
-            f"0 ms · {raw_metrics['bytes'] / 1024:.1f} KB · wall {raw_metrics['wall_t']:.2f} | wood {raw_metrics['wood_lap']:.0f}",
+            "untouched; console default",
+            "0 ms · " + stats_line(raw_metrics),
             (255, 255, 255),
         )
     ]
-
-    print(
-        f"raw: bytes={raw_metrics['bytes']:.0f} wall_t={raw_metrics['wall_t']:.2f} "
-        f"wood_lap={raw_metrics['wood_lap']:.1f} maxgrad={raw_metrics['maxgrad']:.0f}"
-    )
-    tiles = list(raw_tiles)
-    for title, reason, fn, accent in specs:
-        m, hero_out = run_variant(fn, hero_raw)
+    for title, reason, make_enhancer, accent in specs:
+        m, outs = run_variant(make_enhancer)
         print(
-            f"{title:26s} mean={m['mean_ms']:.2f} p95={m['p95_ms']:.2f} ms bytes={m['bytes']:.0f} "
-            f"wall_t={m['wall_t']:.2f} wood_lap={m['wood_lap']:.1f} maxgrad={m['maxgrad']:.0f}"
+            f"{title:24s} bytes={m['bytes']:.0f} wall_t={m['wall_t']:.2f} "
+            f"wall_s={m['wall_s']:.2f} wood_lap={m['wood_lap']:.1f} "
+            f"wood_dy={m['wood_dy']:.2f} maxgrad={m['maxgrad']:.0f}"
         )
-        if title == "Upscale 1.5x":
-            stats = f"{m['mean_ms']:.1f} ms · {m['bytes'] / 1024:.0f} KB · 960x720 output"
+        if title.startswith("Upscale"):
+            stats = f"{m['bytes'] / 1024:.0f} KB · 960x720 output"
         else:
-            stats = (
-                f"{m['mean_ms']:.1f} ms · {m['bytes'] / 1024:.1f} KB · "
-                f"wall {m['wall_t']:.2f} | wood {m['wood_lap']:.0f}"
-            )
-        tiles.append(tile(decode(hero_out), title, reason, stats, accent))
+            stats = stats_line(m)
+        tiles.append(tile(decode(outs[HERO_INDEX]), title, reason, stats, accent))
 
     pad, tw, th = 8, 320, 302
     cols, rows = 3, 3

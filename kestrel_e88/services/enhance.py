@@ -4,30 +4,31 @@ The raw drone JPEG is never modified: it stays available untouched on
 ``/mjpeg`` for fallback and for judging obstacles and distances. This module
 builds the second, cleaner display stream served on ``/mjpeg/enhanced``:
 
-    JPEG decode -> LAB split -> smooth luma base + detail layer
-    -> soft noise coring of the detail layer (kills sensor/JPEG grain while
-       keeping real texture) -> optional CLAHE on the base layer (off by
-       default) -> detail boost (noise-cored unsharp mask) -> optional
-       second-stage edge pass -> gentle global contrast
-    -> optional chroma gain + chroma noise smoothing -> optional upscaling
-       (off by default) -> JPEG encode
+    JPEG decode -> LAB split -> non-local means luma denoise
+    -> motion-adaptive temporal blend with the previous frame (averages
+       residual grain where the scene is still, updates immediately where it
+       moves) -> optional CLAHE -> high-threshold edge unsharp mask (sharpens
+       real edges only) -> gentle global contrast -> chroma Gaussian cleanup
+    -> optional chroma gain + second edge pass + upscaling -> JPEG encode
 
-The first design used bilateral denoise + CLAHE clip 2.0 + USM 0.55/threshold
-2. Multi-frame live captures showed that combination amplified flat-wall grain
-by ~2.5x and added halos, so the defaults now avoid global histogram
-equalisation and only sharpen detail that clears the noise floor.
+Earlier designs (Gaussian base/detail coring, bilateral + CLAHE) barely
+changed live temporal wall noise and either amplified grain or flattened wood
+slats. Multi-frame live captures showed non-local means plus the motion-gated
+temporal blend roughly halves flat-wall grain (temporal and spatial) while the
+thresholded edge pass keeps wood slats and frame edges crisp.
 
-At the E88's native 640x480 / ~22 fps this costs roughly 3-4 ms per frame on
-the development host, leaving plenty of headroom inside the 40-45 ms frame
-interval. Processing runs on a dedicated worker thread with a single-frame
-latest-only buffer (see ``VideoPipeline``), so slow frames are skipped rather
-than queued and the display stays fresh.
+At the E88's native 640x480 / ~22 fps this costs roughly 14-15 ms per frame on
+the development host, leaving room inside the 40-45 ms frame interval.
+Processing runs on a dedicated worker thread with a single-frame latest-only
+buffer (see ``VideoPipeline``), so slow frames are skipped rather than queued
+and the display stays fresh.
 """
 
 from __future__ import annotations
 
 import math
 import threading
+import time
 from collections import deque
 
 import cv2
@@ -36,10 +37,24 @@ import simplejpeg
 
 from kestrel_e88.config import EnhancementSettings
 
+# Non-local means parameters for the default luma denoise. On a 640x480 frame a
+# 7-pixel search window is ~6x faster than OpenCV's 21-pixel default (10 ms vs
+# 60 ms) and was visually near-identical after the temporal blend.
+NLM_TEMPLATE_WINDOW = 7
+NLM_SEARCH_WINDOW = 7
+# Motion-adaptive temporal blend thresholds (luma levels): differences below
+# LOW are treated as static (full temporal blend), above HIGH as motion (no
+# blend), linear in between.
+TEMPORAL_LOW_THRESHOLD = 2.0
+TEMPORAL_HIGH_THRESHOLD = 10.0
+# Reset temporal history after a pause longer than this (e.g. nobody watched
+# the enhanced stream for a few frames) so a stale frame is never blended in.
+# Normal E88 frames arrive every ~45 ms, so 0.2 s only trips on real pauses.
+TEMPORAL_MAX_GAP_S = 0.2
 # Fixed fine-detail radius for the optional second sharpening stage.
 EDGE_RADIUS = 0.6
 # Bilateral filter parameters for the optional edge-preserving base layer
-# (denoise="bilateral"); the default Gaussian base is faster and tested cleaner.
+# (denoise="bilateral").
 BILATERAL_D = 7
 BILATERAL_SIGMA_COLOR = 25.0
 BILATERAL_SIGMA_SPACE = 7.0
@@ -130,6 +145,24 @@ def _split_detail(
     return base_f, detail
 
 
+def _edge_sharpen(luma_f: np.ndarray, radius: float, amount: float, threshold: int) -> np.ndarray:
+    """Boost only detail that clears the noise gate on a float luma plane.
+
+    ``luma + detail * gate * amount`` leaves flat/noisy areas untouched while
+    restoring crispness to edges and textured structures after denoising.
+    """
+    if amount <= 0:
+        return luma_f
+    base = cv2.GaussianBlur(luma_f, (0, 0), radius)
+    detail = luma_f - base
+    if threshold > 0:
+        low = threshold * 0.5
+        high = threshold * 1.5
+        gate = np.clip((np.abs(detail) - low) / (high - low), 0.0, 1.0)
+        detail = detail * gate
+    return luma_f + detail * amount
+
+
 class FrameEnhancer:
     """JPEG-to-JPEG enhancement chain; used from one worker thread at a time."""
 
@@ -146,16 +179,67 @@ class FrameEnhancer:
             levels = np.arange(256, dtype=np.float32)
             boosted = (levels - _LAB_NEUTRAL) * s.color_gain + _LAB_NEUTRAL
             self._chroma_lut = np.clip(boosted, 0, 255).astype(np.uint8)
+        self._prev_luma: np.ndarray | None = None
+        self._prev_ts = 0.0
+
+    def reset(self) -> None:
+        """Drop temporal history (e.g. before processing an unrelated frame)."""
+        self._prev_luma = None
+        self._prev_ts = 0.0
+
+    def _temporal_blend(self, current: np.ndarray, now: float, alpha: float) -> np.ndarray:
+        """Motion-adaptive blend of denoised luma with the previous output."""
+        previous = self._prev_luma
+        if alpha <= 0 or previous is None or previous.shape != current.shape:
+            self._prev_luma = current
+            self._prev_ts = now
+            return current
+        diff = np.abs(current - previous)
+        span = TEMPORAL_HIGH_THRESHOLD - TEMPORAL_LOW_THRESHOLD
+        trust = np.clip((TEMPORAL_HIGH_THRESHOLD - diff) / span, 0.0, 1.0)
+        weight = alpha * trust
+        blended = previous * weight + current * (1.0 - weight)
+        self._prev_luma = blended
+        self._prev_ts = now
+        return blended
 
     def enhance_jpeg(self, data: bytes) -> bytes:
         """Return an enhanced JPEG for ``data``; raises on undecodable input."""
         s = self.settings
-        # Accurate libjpeg-turbo decode: ~0.43 ms for a 640x480 E88 frame.
+        now = time.monotonic()
+        if self._prev_luma is not None and now - self._prev_ts > TEMPORAL_MAX_GAP_S:
+            self._prev_luma = None
+
+        # Accurate libjpeg-turbo decode: ~0.3 ms for a 640x480 E88 frame.
         bgr = simplejpeg.decode_jpeg(data, colorspace="BGR", fastdct=False, fastupsample=True)
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
         luma_u8, a_ch, b_ch = cv2.split(lab)
 
-        if s.denoise in ("gaussian", "bilateral"):
+        if s.denoise == "nlmeans":
+            # 1. Non-local means luma denoise: averages similar patches so
+            # flat-wall grain drops while edges/texture survive.
+            if s.nlmeans_h > 0:
+                luma_f = cv2.fastNlMeansDenoising(
+                    luma_u8, None, s.nlmeans_h, NLM_TEMPLATE_WINDOW, NLM_SEARCH_WINDOW
+                ).astype(np.float32)
+            else:
+                luma_f = luma_u8.astype(np.float32)
+
+            # 2. Motion-adaptive temporal blend: static pixels average with
+            # the previous output (cuts residual grain further); pixels that
+            # moved are taken from the current frame only.
+            luma_f = self._temporal_blend(luma_f, now, s.temporal_alpha)
+
+            # 3. Optional CLAHE on the denoised luma (off by default).
+            if self._clahe is not None:
+                luma_u8 = self._clahe.apply(np.clip(luma_f + 0.5, 0, 255).astype(np.uint8))
+                luma_f = luma_u8.astype(np.float32)
+
+            # 4. High-threshold edge sharpening restores crispness without
+            # lifting the smoothed grain floor.
+            luma_f = _edge_sharpen(luma_f, s.usm_radius, s.usm_amount, s.usm_threshold)
+        elif s.denoise in ("gaussian", "bilateral"):
+            self._prev_luma = None
             # 1. Smooth base layer: noise in flat areas is averaged out while
             # strong edges stay in the detail layer.
             if s.denoise == "gaussian":
@@ -176,6 +260,7 @@ class FrameEnhancer:
 
             luma_f = base_f + detail
         else:
+            self._prev_luma = None
             # Classic path without base/detail denoising (explicit opt-in).
             luma = luma_u8
             if self._clahe is not None:
@@ -184,17 +269,17 @@ class FrameEnhancer:
                 luma = _unsharp_mask(luma, s.usm_radius, s.usm_amount, s.usm_threshold)
             luma_f = luma.astype(np.float32)
 
-        # 4. Gentle global contrast around the LAB neutral point (1.04).
+        # 5. Gentle global contrast around the LAB neutral point (1.03).
         if s.contrast_gain != 1.0:
             luma_f = _LAB_NEUTRAL + (luma_f - _LAB_NEUTRAL) * s.contrast_gain
 
-        luma = np.clip(luma_f, 0, 255).astype(np.uint8)
+        luma = np.clip(luma_f + 0.5, 0, 255).astype(np.uint8)
 
-        # 5. Optional second, finer edge-enhancement stage (off by default).
+        # 6. Optional second, finer edge-enhancement stage (off by default).
         if s.edge_amount > 0:
             luma = _unsharp_mask(luma, EDGE_RADIUS, s.edge_amount, 0)
 
-        # 6. Chroma noise cleanup (Gaussian on a/b only), then optional gain.
+        # 7. Chroma noise cleanup (Gaussian on a/b only), then optional gain.
         if s.chroma_sigma > 0:
             a_ch = cv2.GaussianBlur(a_ch, (0, 0), s.chroma_sigma)
             b_ch = cv2.GaussianBlur(b_ch, (0, 0), s.chroma_sigma)
@@ -204,11 +289,11 @@ class FrameEnhancer:
 
         out = cv2.cvtColor(cv2.merge([luma, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
 
-        # 7. Optional upscaling (off by default: scale == 1.0).
+        # 8. Optional upscaling (off by default: scale == 1.0).
         if s.scale > 1.0:
             out = cv2.resize(out, None, fx=s.scale, fy=s.scale, interpolation=cv2.INTER_CUBIC)
 
-        # 8. Accurate JPEG encode; 4:2:0 matches the drone's own chroma layout.
+        # 9. Accurate JPEG encode; 4:2:0 matches the drone's own chroma layout.
         return simplejpeg.encode_jpeg(
             out,
             quality=s.quality,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
+import time
 from types import SimpleNamespace
 
 import cv2
@@ -12,6 +13,7 @@ import simplejpeg
 
 from kestrel_e88.config import EnhancementSettings
 from kestrel_e88.models.video_frame import VideoFrame
+from kestrel_e88.services import enhance as enhance_module
 from kestrel_e88.services import video as video_module
 from kestrel_e88.services.enhance import FrameEnhancer, PerformanceMonitor
 from kestrel_e88.services.video import FrameHub, VideoPipeline
@@ -107,20 +109,96 @@ def test_enhancer_cleans_flat_noise_instead_of_amplifying_it() -> None:
     assert enh_edge >= raw_edge * 1.05
 
 
+def _noisy_scene_jpeg(seed: int, bar_x: int | None = None) -> bytes:
+    """Flat noisy wall, optionally with a dark vertical bar at ``bar_x``."""
+    rng = np.random.default_rng(seed)
+    lum = np.full((120, 160), 150.0, dtype=np.float32)
+    if bar_x is not None:
+        lum[35:85, bar_x : bar_x + 40] = 70.0
+    lum = cv2.GaussianBlur(lum, (0, 0), 1.2)
+    lum += rng.normal(0.0, 3.0, size=lum.shape).astype(np.float32)
+    bgr = cv2.cvtColor(np.clip(lum, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    assert ok
+    return buf.tobytes()
+
+
+def _gray(data: bytes) -> np.ndarray:
+    return cv2.cvtColor(_decode(data), cv2.COLOR_BGR2GRAY).astype(np.float32)
+
+
+def _highpass_std(patch: np.ndarray) -> float:
+    low = cv2.GaussianBlur(patch, (0, 0), 2.0)
+    return float((patch - low).std())
+
+
+def test_enhancer_temporal_blend_cleans_static_residual_noise() -> None:
+    first = _noisy_scene_jpeg(11)
+    second = _noisy_scene_jpeg(12)
+    # Keep NLM gentle so residual grain reaches the temporal blend and the
+    # test measures blending rather than NLM alone.
+    temporal = FrameEnhancer(EnhancementSettings(nlmeans_h=2.0))
+    temporal.enhance_jpeg(first)
+    temporal_out = temporal.enhance_jpeg(second)
+
+    spatial = FrameEnhancer(EnhancementSettings(nlmeans_h=2.0, temporal_alpha=0.0))
+    spatial.enhance_jpeg(first)
+    spatial_out = spatial.enhance_jpeg(second)
+
+    patch = (slice(10, 110), slice(5, 75))
+    temporal_noise = _highpass_std(_gray(temporal_out)[patch])
+    spatial_noise = _highpass_std(_gray(spatial_out)[patch])
+    assert temporal_noise < spatial_noise * 0.9
+
+
+def test_enhancer_temporal_blend_does_not_ghost_moving_objects() -> None:
+    enhancer = FrameEnhancer()
+    enhancer.enhance_jpeg(_noisy_scene_jpeg(1, bar_x=105))
+    out = enhancer.enhance_jpeg(_noisy_scene_jpeg(2, bar_x=15))
+    gray = _gray(out)
+
+    new_bar = float(gray[45:75, 25:45].mean())
+    old_bar = float(gray[45:75, 115:135].mean())
+    background = float(gray[45:75, 75:95].mean())
+    assert new_bar < 100.0
+    assert old_bar > 140.0
+    assert abs(old_bar - background) < 12.0
+
+
+def test_enhancer_temporal_history_resets_after_reset_or_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _noisy_scene_jpeg(21)
+    follow = _noisy_scene_jpeg(22)
+    fresh = FrameEnhancer().enhance_jpeg(follow)
+
+    enhancer = FrameEnhancer()
+    enhancer.enhance_jpeg(raw)
+    enhancer.reset()
+    assert enhancer.enhance_jpeg(follow) == fresh
+
+    monkeypatch.setattr(enhance_module, "TEMPORAL_MAX_GAP_S", 0.01)
+    enhancer.enhance_jpeg(raw)
+    time.sleep(0.02)
+    assert enhancer.enhance_jpeg(follow) == fresh
+
+
 def test_enhancement_defaults_favor_clean_flat_areas() -> None:
     s = EnhancementSettings()
     assert s.enabled is True
-    assert s.denoise == "gaussian"
-    assert 80 <= s.quality <= 85
+    assert s.denoise == "nlmeans"
+    assert 85 <= s.quality <= 90
     assert s.clahe_clip == 0.0  # live tests: CLAHE amplified flat-wall grain
-    assert s.usm_radius == 1.6
-    assert s.usm_amount == 0.20
-    assert s.usm_threshold == 2
-    assert s.chroma_sigma == 2.0
-    assert s.contrast_gain == 1.04
+    assert s.usm_radius == 1.4
+    assert s.usm_amount == 0.60
+    assert s.usm_threshold == 3
+    assert s.chroma_sigma == 4.0
+    assert s.contrast_gain == 1.03
     assert s.edge_amount == 0.0
     assert s.color_gain == 1.0
     assert s.scale == 1.0
+    assert s.nlmeans_h == 3.0
+    assert s.temporal_alpha == 0.55
 
 
 def test_enhancer_upscaling_is_optional_and_off_by_default() -> None:
@@ -134,7 +212,7 @@ def test_enhancer_upscaling_is_optional_and_off_by_default() -> None:
 
 def test_enhancer_optional_stages_run_for_all_modes() -> None:
     raw = _soft_jpeg()
-    for denoise in ("bilateral", "gaussian", "none"):
+    for denoise in ("nlmeans", "bilateral", "gaussian", "none"):
         for clahe_clip, usm_amount in ((0.0, 0.0), (2.0, 0.5)):
             settings = EnhancementSettings(
                 denoise=denoise,
@@ -390,13 +468,17 @@ def test_enhancement_settings_clamp_environment(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("ENHANCE_USM_AMOUNT", "-1")
     monkeypatch.setenv("ENHANCE_CHROMA_SIGMA", "99")
     monkeypatch.setenv("ENHANCE_CONTRAST_GAIN", "9")
+    monkeypatch.setenv("ENHANCE_NLM_H", "99")
+    monkeypatch.setenv("ENHANCE_TEMPORAL_ALPHA", "9")
     settings = Settings.load()
     assert settings.enhancement.enabled is False
     assert settings.enhancement.quality == 95
-    assert settings.enhancement.denoise == "gaussian"
+    assert settings.enhancement.denoise == "nlmeans"
     assert settings.enhancement.scale == 2.0
     assert settings.enhancement.usm_amount == 0.0
     assert settings.enhancement.chroma_sigma == 6.0
     assert settings.enhancement.contrast_gain == 1.3
+    assert settings.enhancement.nlmeans_h == 20.0
+    assert settings.enhancement.temporal_alpha == 0.9
     # CLAHE stays off unless explicitly configured.
     assert settings.enhancement.clahe_clip == 0.0

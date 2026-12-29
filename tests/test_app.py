@@ -65,7 +65,8 @@ def test_sentinel_is_completely_removed(client: TestClient) -> None:
     enhancement = status["video"]["enhancement"]
     assert enhancement["enabled"] is True
     assert enhancement["fallback"] is False
-    assert enhancement["settings"]["quality"] == 85
+    assert enhancement["settings"]["quality"] == 88
+    assert enhancement["settings"]["denoise"] == "nlmeans"
 
 
 def test_enhanced_stream_routes_are_registered() -> None:

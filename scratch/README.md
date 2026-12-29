@@ -75,8 +75,12 @@ same backend control state / input mode.
 | `capture_readme.js`, `capture_readme_43.js`, `capture_readme_final.js` | Capture README screenshots from `:8000` (`capture_readme_final.js` → 1600×900 hero) |
 | `ps4_e2e.js` | Legacy `e88pilot` PS4 check (not used by `kestrel_e88`) |
 | `fake_e88_drone.py` | Minimal localhost E88 video sender for isolated testing |
-| `capture_live_frames.py` | Saves consecutive validated `/mjpeg` frames from a running server into `/tmp/kestrel_bench/live_raw/frame_*.jpg` (`base_url`, `out_dir`, `count`) |
-| `bench_live_defaults.py` | **Primary live benchmark** — production `FrameEnhancer` on 45 frames of `live_raw` (default, old-defaults replica, CLAHE/bilateral/no-coring/edge/upscale/chroma/contrast/detail sweeps), component microbenchmarks and encode sizes; renders frames to `/tmp/kestrel_bench/final/` |
+| `capture_live_frames.py` | Saves consecutive validated `/mjpeg` frames from a running server into `/tmp/kestrel_bench/live_raw/frame_*.jpg` (`base_url`, `out_dir`, `count`; pass `/tmp/kestrel_bench/live_now` for the current 90-frame reference set) |
+| `bench_live_clean.py` | **Primary live benchmark** — production `FrameEnhancer` (NLM + motion-adaptive temporal blend + thresholded edge sharpen) on all 90 frames of `live_now`, with old-Gaussian, spatial-only, NLM-h, CLAHE, sharpen-off, chroma-off, upscale and quality ablations plus component microbenchmarks; renders frames to `/tmp/kestrel_bench/clean/` |
+| `experiment_fix_feed.py` | Diagnostic sweep that found the NLM + thresholded-USM cleaner on `live_now` (writes rendered candidates and metric sheets to `/tmp/kestrel_bench/fixfeed`) |
+| `experiment_temporal.py` | Motion-adaptive temporal blend sweep on all 90 `live_now` frames + 3 px/frame synthetic pan ghost test (writes sheets to `/tmp/kestrel_bench/fixfeed`) |
+| `experiment_temporal_tune.py` | Edge-sharpen radius/amount/threshold and chroma sweep for the temporal NLM chain + 2× zoom crops (`/tmp/kestrel_bench/fixfeed/zoom_sheet.jpg`) |
+| `bench_live_defaults.py` | Historical Gaussian-coring round benchmark on 45 frames of `live_raw` (kept for reference; current primary is `bench_live_clean.py`) |
 | `experiment_enhance.py` | Shared metric regions/helpers + first coring-chain experiments (writes `/tmp/kestrel_bench/exp3`) |
 | `experiment_enhance2.py` … `experiment_enhance6.py` | Recorded tuning rounds on the same 45 live frames: 8-bit vs 16-bit CLAHE and coring sweep (`exp4`), base/detail finalists (`exp5`), structure-masked CLAHE (`exp6`), finalist parameter sweeps (`exp7`), Gaussian vs bilateral base (`exp8`) |
 | `live_enhance_search.py` | Early superseded search over the 45-frame sample (kept for history) |
@@ -86,15 +90,18 @@ same backend control state / input mode.
 | `bench_pipeline.py` | Earlier production `FrameEnhancer` benchmark on `stream.bin` — superseded by `bench_live_defaults.py` |
 | `bench_scale.py` | OpenCV thread-count scaling and synthetic 1024×768 / 1280×720 headroom (`stream.bin`) |
 | `bench_stream.py` | Live raw vs enhanced MJPEG fps/bytes/status check against a running server (`base_url`, `seconds`) |
-| `make_readme_images.py` | Builds `docs/enhance_raw.jpg`, `docs/enhance_default.jpg`, `docs/enhance_options.jpg` from the real live frames in `live_raw` |
+| `make_readme_images.py` | Builds `docs/enhance_raw.jpg`, `docs/enhance_default.jpg`, `docs/enhance_options.jpg` from frame 45 of the 90-frame `live_now` capture (production defaults sequentially through frames 0..45) |
 
-`bench_live_defaults.py`, `live_enhance_search.py`, `experiment_enhance*.py`,
-`make_sheet.py` and `make_readme_images.py` read the 133-frame real capture in
-`/tmp/kestrel_bench/live_raw/frame_*.jpg` (refresh it with
-`capture_live_frames.py` while the drone is streaming); experiment renders go
-to `/tmp/kestrel_bench/exp*` and `/tmp/kestrel_bench/final/`. The earlier
-`bench_enhance.py`, `bench_finalists.py`, `bench_pipeline.py` and
-`bench_scale.py` expect the older 89-frame capture
+`bench_live_clean.py`, `experiment_fix_feed.py`, `experiment_temporal*.py` and
+`make_readme_images.py` read the 90-frame current-scene capture in
+`/tmp/kestrel_bench/live_now/frame_*.jpg` (refresh it with
+`capture_live_frames.py http://127.0.0.1:8000 /tmp/kestrel_bench/live_now 90`
+while the drone is streaming). `bench_live_defaults.py`,
+`live_enhance_search.py`, `experiment_enhance*.py` and `make_sheet.py` read the
+older 133-frame capture in `/tmp/kestrel_bench/live_raw/frame_*.jpg`; their
+renders go to `/tmp/kestrel_bench/exp*` and `/tmp/kestrel_bench/final/`. The
+earlier `bench_enhance.py`, `bench_finalists.py`, `bench_pipeline.py` and
+`bench_scale.py` expect the 89-frame capture
 `/tmp/kestrel_bench/stream.bin` and write visuals under
 `/tmp/kestrel_bench/vis*`. Run from the repo root with `.venv/bin/python`.
 

@@ -1,7 +1,8 @@
 """Save consecutive validated raw JPEG frames from a running server's /mjpeg.
 
-Used to refresh the real-drone capture that ``bench_live_defaults.py``,
-``make_readme_images.py`` and the experiment scripts read from
+Used to refresh real-drone captures for the benchmarks and README image
+builder: the current chain reads ``/tmp/kestrel_bench/live_now/frame_*.jpg``
+(pass it as ``out_dir``), while historical scripts read
 ``/tmp/kestrel_bench/live_raw/frame_*.jpg``.
 
 Usage:
