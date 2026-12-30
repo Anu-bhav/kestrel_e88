@@ -73,23 +73,20 @@ class PerformanceMonitor:
     def __init__(self, window: int = 100) -> None:
         self._lock = threading.Lock()
         self._samples_ms: deque[float] = deque(maxlen=window)
+        self._done_times: deque[float] = deque(maxlen=window)
         self._last_done_ts: float | None = None
-        self._fps = 0.0
 
     def record(self, start: float, end: float) -> None:
         duration_ms = (end - start) * 1000.0
         with self._lock:
             self._samples_ms.append(duration_ms)
-            if self._last_done_ts is not None:
-                interval = end - self._last_done_ts
-                if interval > 0:
-                    self._fps = 1.0 / interval
+            self._done_times.append(end)
             self._last_done_ts = end
 
     def stats(self) -> dict[str, float | int]:
         with self._lock:
             values = sorted(self._samples_ms)
-            fps = self._fps
+            times = list(self._done_times)
         count = len(values)
         if count == 0:
             return {
@@ -98,6 +95,9 @@ class PerformanceMonitor:
                 "processing_fps": 0.0,
                 "samples": 0,
             }
+        fps = 0.0
+        if len(times) >= 2 and times[-1] > times[0]:
+            fps = (len(times) - 1) / (times[-1] - times[0])
         p95_index = min(count - 1, max(0, math.ceil(0.95 * count) - 1))
         return {
             "processing_ms": round(sum(values) / count, 2),
@@ -179,8 +179,29 @@ class FrameEnhancer:
             levels = np.arange(256, dtype=np.float32)
             boosted = (levels - _LAB_NEUTRAL) * s.color_gain + _LAB_NEUTRAL
             self._chroma_lut = np.clip(boosted, 0, 255).astype(np.uint8)
+        if s.opencv_threads > 0:
+            cv2.setNumThreads(s.opencv_threads)
         self._prev_luma: np.ndarray | None = None
         self._prev_ts = 0.0
+        self._stage_lock = threading.Lock()
+        self._stage_ms: dict[str, float] = {
+            "decode": 0.0,
+            "denoise": 0.0,
+            "sharpen": 0.0,
+            "color": 0.0,
+            "encode": 0.0,
+            "total": 0.0,
+        }
+
+    def stage_timings(self) -> dict[str, float]:
+        """Return the most recent per-stage processing times in milliseconds."""
+        with self._stage_lock:
+            return dict(self._stage_ms)
+
+    def _record_stages(self, **stages: float) -> None:
+        with self._stage_lock:
+            for name, value in stages.items():
+                self._stage_ms[name] = round(value * 1000.0, 2)
 
     def reset(self) -> None:
         """Drop temporal history (e.g. before processing an unrelated frame)."""
@@ -210,10 +231,12 @@ class FrameEnhancer:
         if self._prev_luma is not None and now - self._prev_ts > TEMPORAL_MAX_GAP_S:
             self._prev_luma = None
 
+        t0 = time.perf_counter()
         # Accurate libjpeg-turbo decode: ~0.3 ms for a 640x480 E88 frame.
         bgr = simplejpeg.decode_jpeg(data, colorspace="BGR", fastdct=False, fastupsample=True)
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
         luma_u8, a_ch, b_ch = cv2.split(lab)
+        t_decode = time.perf_counter()
 
         if s.denoise == "nlmeans":
             # 1. Non-local means luma denoise: averages similar patches so
@@ -234,10 +257,12 @@ class FrameEnhancer:
             if self._clahe is not None:
                 luma_u8 = self._clahe.apply(np.clip(luma_f + 0.5, 0, 255).astype(np.uint8))
                 luma_f = luma_u8.astype(np.float32)
+            t_denoise = time.perf_counter()
 
             # 4. High-threshold edge sharpening restores crispness without
             # lifting the smoothed grain floor.
             luma_f = _edge_sharpen(luma_f, s.usm_radius, s.usm_amount, s.usm_threshold)
+            t_sharpen = time.perf_counter()
         elif s.denoise in ("gaussian", "bilateral"):
             self._prev_luma = None
             # 1. Smooth base layer: noise in flat areas is averaged out while
@@ -259,15 +284,19 @@ class FrameEnhancer:
                 base_f = self._clahe.apply(base).astype(np.float32)
 
             luma_f = base_f + detail
+            t_denoise = time.perf_counter()
+            t_sharpen = t_denoise
         else:
             self._prev_luma = None
             # Classic path without base/detail denoising (explicit opt-in).
             luma = luma_u8
             if self._clahe is not None:
                 luma = self._clahe.apply(luma)
+            t_denoise = time.perf_counter()
             if s.usm_amount > 0:
                 luma = _unsharp_mask(luma, s.usm_radius, s.usm_amount, s.usm_threshold)
             luma_f = luma.astype(np.float32)
+            t_sharpen = time.perf_counter()
 
         # 5. Gentle global contrast around the LAB neutral point (1.03).
         if s.contrast_gain != 1.0:
@@ -292,12 +321,23 @@ class FrameEnhancer:
         # 8. Optional upscaling (off by default: scale == 1.0).
         if s.scale > 1.0:
             out = cv2.resize(out, None, fx=s.scale, fy=s.scale, interpolation=cv2.INTER_CUBIC)
+        t_color = time.perf_counter()
 
         # 9. Accurate JPEG encode; 4:2:0 matches the drone's own chroma layout.
-        return simplejpeg.encode_jpeg(
+        encoded = simplejpeg.encode_jpeg(
             out,
             quality=s.quality,
             colorspace="BGR",
             colorsubsampling="420",
             fastdct=False,
         )
+        t_encode = time.perf_counter()
+        self._record_stages(
+            decode=t_decode - t0,
+            denoise=t_denoise - t_decode,
+            sharpen=t_sharpen - t_denoise,
+            color=t_color - t_sharpen,
+            encode=t_encode - t_color,
+            total=t_encode - t0,
+        )
+        return encoded

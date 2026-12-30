@@ -267,11 +267,13 @@ def test_pipeline_publishes_raw_and_enhanced_streams_separately() -> None:
             enhanced_hub=enhanced_hub,
             enhancer=enhancer,
         )
-        assert pipeline.display_mode == "enhanced"
+        # Display is raw until an enhanced client is actually watching.
+        assert pipeline.display_mode == "raw"
         loop = asyncio.get_running_loop()
         pipeline.start(loop)
         raw_q = raw_hub.register()
         enhanced_q = enhanced_hub.register()
+        assert pipeline.display_mode == "enhanced"
         try:
             raw = _soft_jpeg()
             receiver.frame_queue.put(VideoFrame(1, raw, format="jpeg"))
@@ -363,12 +365,15 @@ def test_pipeline_latest_only_buffer_skips_outdated_frames() -> None:
                 await asyncio.sleep(0.01)
             assert pipeline.skipped_total == 2
             release.set()
-            first = await asyncio.wait_for(q.get(), timeout=2.0)
-            second = await asyncio.wait_for(q.get(), timeout=2.0)
-            assert first == b"E:f1"
-            assert second == b"E:f4"
-            assert enhancer.calls == [b"f1", b"f4"]
+            # The hub keeps only the newest frame per client, so f1 may be
+            # overwritten by f4 before the client reads it; f4 must arrive.
+            for _ in range(100):
+                if pipeline.processed_total == 2:
+                    break
+                await asyncio.sleep(0.01)
             assert pipeline.processed_total == 2
+            assert await asyncio.wait_for(q.get(), timeout=2.0) == b"E:f4"
+            assert enhancer.calls == [b"f1", b"f4"]
         finally:
             release.set()
             enhanced_hub.unregister(q)
@@ -482,3 +487,49 @@ def test_enhancement_settings_clamp_environment(monkeypatch: pytest.MonkeyPatch)
     assert settings.enhancement.temporal_alpha == 0.9
     # CLAHE stays off unless explicitly configured.
     assert settings.enhancement.clahe_clip == 0.0
+
+
+def test_stage_timings_are_recorded_and_exposed_in_pipeline_stats() -> None:
+    enhancer = FrameEnhancer(EnhancementSettings(denoise="none"))
+    initial = enhancer.stage_timings()
+    assert set(initial) == {"decode", "denoise", "sharpen", "color", "encode", "total"}
+    assert all(value == 0.0 for value in initial.values())
+
+    enhancer.enhance_jpeg(_soft_jpeg())
+    timings = enhancer.stage_timings()
+    assert set(timings) == set(initial)
+    assert all(value >= 0.0 for value in timings.values())
+    assert timings["total"] > 0.0
+    # Returned dict is a copy; mutating it must not affect the enhancer.
+    timings["decode"] = -1.0
+    assert enhancer.stage_timings()["decode"] >= 0.0
+
+    pipeline = VideoPipeline(
+        SimpleNamespace(frame_queue=queue.Queue()),  # type: ignore[arg-type]
+        FrameHub(),
+        SimpleNamespace(is_recording=lambda: False),  # type: ignore[arg-type]
+        enhanced_hub=FrameHub(),
+        enhancer=enhancer,
+    )
+    stats = pipeline.enhancement_stats()
+    assert stats["stages_ms"]["total"] > 0.0  # type: ignore[index]
+    assert "opencv_threads" in stats["settings"]  # type: ignore[operator]
+
+    no_enhancer = VideoPipeline(
+        SimpleNamespace(frame_queue=queue.Queue()),  # type: ignore[arg-type]
+        FrameHub(),
+        SimpleNamespace(is_recording=lambda: False),  # type: ignore[arg-type]
+        enhanced_hub=FrameHub(),
+        enhancer=None,
+    )
+    assert "stages_ms" not in no_enhancer.enhancement_stats()
+
+
+def test_opencv_thread_cap_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(enhance_module.cv2, "setNumThreads", lambda count: calls.append(count))
+    FrameEnhancer(EnhancementSettings(opencv_threads=0))
+    assert calls == []
+    FrameEnhancer(EnhancementSettings(opencv_threads=2))
+    assert calls == [2]
+    assert EnhancementSettings(opencv_threads=2).as_dict()["opencv_threads"] == 2

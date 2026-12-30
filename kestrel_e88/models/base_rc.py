@@ -142,6 +142,10 @@ class BaseRCModel(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def flip(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
     def emergency_stop(self) -> None:
         raise NotImplementedError
 

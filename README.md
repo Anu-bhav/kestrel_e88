@@ -2,7 +2,7 @@
 
 # Kestrel E88
 
-**Python-only flight control, live video and safety stack for the legacy E88 WiFi_CAM drone.**
+**Python-only flight control, live video and safety stack for the E88 WiFi_CAM drone.**
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -18,7 +18,7 @@
 
 ---
 
-**Kestrel E88** is the canonical control stack for the legacy **E88 WiFi_CAM**
+**Kestrel E88** is the canonical control stack for the **E88 WiFi_CAM**
 variant (`192.168.4.153`). One Python process connects to the drone over UDP,
 serves a full-screen browser console, and exposes an HTTP/WebSocket API. There
 is no Node/npm build and no AI pipeline. Two video paths leave the same UDP
@@ -35,31 +35,62 @@ sharpening and chroma cleanup without dropping the native ~22 fps cadence.
 - **Raw live video by default at native FPS** — validated JPEG frames from the
   drone are forwarded untouched to `/mjpeg` and `/stream` (the console's
   default view). One UDP `Bv` consumer feeds every MJPEG client through an
-  in-process `FrameHub` with drop-oldest fan-out.
+  in-process `FrameHub` with drop-oldest fan-out, per-hub publish timestamps
+  and stall detection (`/video/health`, manual `/video/enhanced/reset`).
 - **Opt-in enhanced display** — the drawer's **Video** toggle can switch the
   console to `/mjpeg/enhanced`: non-local means luma denoise → motion-adaptive
   temporal blend (averages residual grain only where the scene is still) →
   thresholded edge sharpening → gentle contrast → chroma cleanup → accurate
-  JPEG encode, on a dedicated worker thread with a single-slot latest-frame
-  buffer (~14 ms per frame on the development host, and zero CPU while nobody
-  watches it). On live captures this cuts flat-wall temporal grain by ~48%
-  versus raw while keeping wood slats and frame edges crisp. The raw path is
-  never touched by the enhancer.
-- **Keyboard + PS4 controller** — gentle, small-room profiles; PS4 pads are
-  auto-detected and mapped with a tension-free `0.08` deadzone.
-- **Safety first** — 25 Hz control loop, watchdog failsafes, latched-throttle
-  resets, corrupt-frame rejection and protocol framing protection.
+  JPEG encode, on a supervised worker thread (timeout → raw fallback →
+  self-healing reset) with a single-slot latest-frame buffer (~14 ms per frame
+  on the development host, and zero CPU while nobody watches it). On live
+  captures this cuts flat-wall temporal grain by ~48% versus raw while keeping
+  wood slats and frame edges crisp. The raw path is never touched by the
+  enhancer.
+- **Keyboard + PS4 controller + touch pads** — gentle, small-room profiles;
+  PS4 pads are auto-detected and mapped with a tension-free `0.08` deadzone,
+  and phones get two on-screen virtual sticks (left: yaw/throttle,
+  right: roll/pitch) with a configurable lift-off behaviour (hold **hover** or
+  drop to **idle**).
+- **Pilot ownership & command policy** — one active pilot lease at a time,
+  visible in the drawer with **Take control** / **Release control**.
+  Flight-affecting commands (`takeoff`, `calibrate`, headless, profile) are
+  rejected while another client flies; **Land** and **E-Stop** are always
+  global; running plugins never block and are cancelled by real input.
+- **Arming & preflight** — the controller starts **disarmed**; a preflight
+  check (control loop, video receiver, live video, neutral sticks, plugins
+  idle) gates arming, motion, takeoff and plugins. <kbd>Space</kbd> is a
+  global E-Stop hotkey.
+- **One console truth** — the UI mirrors the controller's accepted state
+  (axes, armed, mode, ownership) via a pure, unit-tested input state machine
+  and resets its local throttle/keys on every disarmed transition or rejected
+  push, so stale input is never re-sent after a disarm/re-arm.
+- **Input tuning that persists** — deadzone, per-axis inversion, flight
+  profile, key bindings and touch lift-off mode are validated, applied
+  server-side and saved to `data/input.json` (configurable via
+  `INPUT_CONFIG_PATH`), with conflict detection plus reset / export / import.
+- **Safety first** — 25 Hz control loop, per-source leases with watchdog
+  failsafes, latched-throttle resets, plugin preflight/countdown/abort
+  envelope, corrupt-frame rejection and protocol framing protection.
 - **Responsive console** — live video fills the viewport on phone, tablet and
   desktop, with translucent status pills, compact axis quadrants and a
   side-tucked controls drawer over the feed. A standby frame is shown whenever
   no live video is arriving.
-- **Tools included** — raw-frame photo capture, MJPEG-in-AVI recording and
-  optional open-loop manoeuvre plugins.
+- **Honest tools** — raw-frame photo capture refuses stale frames, MJPEG-in-AVI
+  recording reports real success/failure (no fake filenames), a capture manager
+  (list/download/delete), flight diagnostics with JSONL event log and export,
+  and optional open-loop manoeuvre plugins.
+- **Verified without hardware** — protocol wire-byte golden tests and a
+  fake-drone end-to-end flight scenario (real UDP sockets, real 8-byte frames)
+  run in CI alongside unit, API/WS, security and UI tests.
 
 > [!NOTE]
-> The E88 WiFi_CAM firmware only supports **takeoff, land, E-stop, calibrate
-> and headless toggle**. Turtle mode, flips, altitude hold and camera tilt are
-> not part of the protocol; `/capabilities` reports the exact support matrix.
+> The E88 WiFi_CAM firmware supports **takeoff, land, E-stop, calibrate,
+> headless toggle, the `0x08` flip/roll stunt (opt-in, off by default), per-axis
+> trims and camera image rotate (`Bx`)**. Turtle mode, altitude hold, camera
+> tilt and speed control are not part of the protocol, and camera switch (`By`)
+> only applies to the H264 camera variant; `/capabilities` reports the exact
+> support matrix including the probed `camera_type`.
 
 ## 🚀 Quick start
 
@@ -73,10 +104,12 @@ cd kestrel_e88
 # 1. Create .venv and install the project + dev tools (pytest, httpx, ruff, ty)
 uv sync
 
-# 2. Configure (optional — defaults target the legacy E88 and live video)
+# 2. Configure (optional — defaults target the E88 and live video)
 cp .env.example .env
 
 # 3. Start the console, API and drone links
+uv run kestrel-e88          # console-script entry point
+# …or equivalently:
 uv run python -m kestrel_e88
 ```
 
@@ -86,54 +119,80 @@ process environment variables take precedence.
 
 > [!TIP]
 > To reach the console from another device on your network, set
-> `WEB_HOST=0.0.0.0` in `.env`.
+> `WEB_HOST=0.0.0.0` in `.env`. Non-loopback binds log a warning because the
+> app has **no authentication** (WebSocket authentication is intentionally
+> waived for this project); the Host allowlist and same-origin checks below
+> still apply.
 
 ## 🏗️ Architecture
+
+The console is a **mirror, not the source of truth**: the browser pushes
+input snapshots over `/ws/ui`, a pure state machine (`web/console_state.py`)
+turns them into controller writes, and every displayed value (axes, armed,
+mode, ownership) is read back from the controller snapshot. The controller is
+a single-writer arbiter with per-source leases; the frame pump, recorder,
+enhancer and plugins are services around it.
 
 ```mermaid
 flowchart LR
     subgraph Browser["Browser"]
         direction TB
         UI["NiceGUI console<br/>raw feed by default<br/>enhanced toggle in drawer"]
-        JS["input.js + console.js<br/>keyboard, Gamepad API, drawer"]
+        JS["input.js + console.js<br/>keyboard, Gamepad API, touch pads"]
         UI <--> JS
     end
 
     subgraph Core["Single Python process"]
         direction TB
-        Web["FastAPI + NiceGUI"]
-        FC["FlightController<br/>25 Hz loop + watchdog"]
-        RC["LegacyRcProtocolAdapter"]
+        Sec["SecurityMiddleware<br/>host allowlist, origin, headers"]
+        Web["FastAPI + NiceGUI<br/>REST + /ws + /ws/ui"]
+        Reg["UiInputRegistry<br/>connection-bound client ids"]
+        CS["ConsoleInput<br/>pure input state machine"]
+        FC["FlightController<br/>25 Hz loop, leases,<br/>ownership + command policy"]
+        RC["E88RcProtocolAdapter"]
         RX["VideoReceiverService<br/>UDP 8080 JPEG"]
-        Pipe["VideoPipeline<br/>raw FrameHub"]
-        Enh["FrameEnhancer thread<br/>latest-frame-only buffer"]
-        EnhHub["Enhanced FrameHub"]
+        Pipe["VideoPipeline<br/>raw + enhanced hubs,<br/>stall watchdog"]
+        Enh["FrameEnhancer thread<br/>supervised, latest-frame-only"]
+        Cap["CaptureService<br/>photo + AVI sessions"]
+        Plugins["PluginManager<br/>preflight/countdown/abort"]
+        Diag["DiagnosticsRecorder<br/>JSONL events"]
     end
 
     Drone["E88 WiFi_CAM<br/>192.168.4.153"]
 
-    JS -- "30 Hz snapshots" --> Web
-    Web --> FC
+    JS -- "30 Hz snapshots" --> Sec --> Web
+    Web --> Reg --> CS --> FC
     FC -- "8-byte frames at 25 Hz" --> RC
     RC -- "UDP 8090" --> Drone
     Drone -- "UDP 8080" --> RX
     RX --> Pipe
     Pipe -- "raw /mjpeg (default)" --> UI
     Pipe -- "newest raw frame" --> Enh
-    Enh -- "enhanced /mjpeg/enhanced (opt-in)" --> EnhHub
+    Enh -- "enhanced /mjpeg/enhanced (opt-in)" --> EnhHub["Enhanced FrameHub"]
     EnhHub --> UI
+    Pipe --> Cap
+    Pipe -- "frames while active" --> Plugins
+    FC --> Diag
 ```
 
 | Component | Location | Responsibility |
 |-----------|----------|----------------|
-| `FlightController` | `kestrel_e88/control/` | 25 Hz control loop, strategies, commands, watchdog failsafes |
-| `CooingdvRcModel` | `kestrel_e88/models/` | Stick model (128 centre, 50..200 safe range) and flight profiles |
-| `LegacyRcProtocolAdapter` | `kestrel_e88/protocol/legacy_rc.py` | Encodes and sends 8-byte UDP control frames |
-| `VideoReceiverService` | `kestrel_e88/services/video.py` | Single `Bv` UDP consumer, reconnects with backoff |
-| `VideoPipeline` / `FrameHub` | `kestrel_e88/services/video.py` | Fans out raw JPEGs untouched, feeds recorder/plugins, runs the enhanced-display worker and raw fallback |
-| `FrameEnhancer` / `PerformanceMonitor` | `kestrel_e88/services/enhance.py` | JPEG → JPEG enhancement chain and rolling processing-time / FPS statistics |
-| `EnhancementSettings` / `Settings` | `kestrel_e88/config.py` | Environment / `.env` configuration, including enhancement tuning |
-| NiceGUI console + API | `kestrel_e88/web/` | Full-screen UI, REST endpoints, `/mjpeg`, `/mjpeg/enhanced`, `/ws` |
+| `FlightController` | `kestrel_e88/control/flight_controller.py` | Single-writer 25 Hz control loop, per-source leases, arming, **pilot ownership + command policy** (`try_command` → structured `ControlResult`), `claim_control`/`release_control` override, watchdog failsafes |
+| Command constants | `kestrel_e88/control/commands.py` | Shared command sets, wire aliases (`emergency_stop` → `estop`), safety vs flight command split |
+| `E88RcModel` | `kestrel_e88/models/` | Stick model (128 centre, 50..200 safe range) and flight profiles |
+| `E88RcProtocolAdapter` | `kestrel_e88/protocol/e88_rc.py` | Encodes and sends 8-byte UDP control frames |
+| `VideoReceiverService` | `kestrel_e88/services/video.py` | Single `Bv` UDP consumer, camera-type probe, `Bw`/`Bx`/`By` commands, reconnects with backoff |
+| `VideoPipeline` / `FrameHub` | `kestrel_e88/services/video.py` | Fans out raw JPEGs untouched, feeds recorder/plugins, runs the enhanced-display worker with **stall watchdog + manual reset**, per-hub publish timestamps and `health_snapshot()` |
+| `FrameEnhancer` / `PerformanceMonitor` | `kestrel_e88/services/enhance.py` | JPEG → JPEG enhancement chain, per-stage timings and rolling processing-time / FPS statistics |
+| `CaptureService` | `kestrel_e88/services/capture.py` | Atomic photos, worker-thread AVI recorder with **session state machine** (`recording → completed/failed`, honest `RecordingResult`), capture list/resolve/delete |
+| `DiagnosticsRecorder` | `kestrel_e88/services/diagnostics.py` | Queue + writer thread, JSONL event log with size rotation, ring buffer, export |
+| `InputConfigStore` | `kestrel_e88/services/input_config.py` | Validated, atomically persisted input tuning (deadzone, invert, profile, bindings, **touch release mode**) with duplicate-binding conflict detection |
+| `PluginManager` | `kestrel_e88/services/plugins.py` | Single active plugin, latest-only frames, lifecycle cleanup, **preflight gate + start countdown + auto-abort** (stale video, disarm, owner change), phase/countdown/last-abort status |
+| `Settings` / `EnhancementSettings` / `PluginSettings` | `kestrel_e88/config.py` | Environment / `.env` configuration (`.env` + real env precedence, strict finite parsing) |
+| Console state machine | `kestrel_e88/web/console_state.py` | Pure, NiceGUI-free `ConsoleInput`: snapshots → controller writes, disarmed/rejected resets, mode switches, touch lift-off, gamepad auto-select; fully unit-tested |
+| `UiInputRegistry` | `kestrel_e88/web/ui_input.py` | Latest snapshot per browser client with a 0.5 s stale window and **connection-bound ids** (claim/owns/release) |
+| Security middleware | `kestrel_e88/web/security.py` | Host allowlist, scheme-aware same-origin/CSRF checks, security headers |
+| NiceGUI console + API | `kestrel_e88/web/` | Full-screen UI, typed Pydantic schemas, REST endpoints, `/mjpeg`, `/mjpeg/enhanced`, `/ws`, `/ws/ui` with throttled malformed-message logging |
 
 ## 🎞️ Video pipeline & image enhancement
 
@@ -154,10 +213,10 @@ Kestrel E88 serves two video paths from the same validated UDP stream:
 
 1. **Decode** — `simplejpeg` (libjpeg-turbo) to BGR with accurate IDCT (`fastdct=False`) and fast chroma upsampling (`fastupsample=True`).
 2. **Separate luma** — BGR → LAB; luma denoise/sharpening and chroma cleanup act on separate channels so colour balance is preserved.
-3. **Non-local means luma denoise** — default `ENHANCE_DENOISE=nlmeans`: `cv2.fastNlMeansDenoising` on the L channel only with `h = ENHANCE_NLM_H = 3.0` and 7×7 template/search windows (OpenCV's default search window of 21 costs ~60 ms per 640×480 frame; 7×7 costs ~10 ms). The legacy `gaussian` and `bilateral` base/detail-coring modes and `none` remain selectable through `ENHANCE_DENOISE`.
+3. **Non-local means luma denoise** — default `ENHANCE_DENOISE=nlmeans`: `cv2.fastNlMeansDenoising` on the L channel only with `h = ENHANCE_NLM_H = 3.0` and 7×7 template/search windows (OpenCV's default search window of 21 costs ~60 ms per 640×480 frame; 7×7 costs ~10 ms). The classic `gaussian` and `bilateral` base/detail-coring modes and `none` remain selectable through `ENHANCE_DENOISE`.
 4. **Motion-adaptive temporal blend** — default `ENHANCE_TEMPORAL_ALPHA = 0.55`: compare the denoised luma with the previous denoised output. Pixels whose difference is below `2.0` luma levels blend with weight `alpha`; pixels above `10.0` use the current frame only (linear ramp between): `out = prev·w + cur·(1−w)`, `w = alpha · clip((10 − |cur − prev|) / 8, 0, 1)`. This averages residual grain only where the scene is still. History is dropped after `reset()`, a frame-size change, or a pause longer than `0.2 s` (e.g. nobody was watching Enhanced), so stale frames are never blended in.
 5. **Optional CLAHE** — `ENHANCE_CLAHE_CLIP` (clip limit, fixed `8×8` tiles) is applied to the denoised luma and defaults to `0.0` (off): live multi-frame tests showed positive clip levels brought flat-wall grain straight back (1.43 raw → 1.62 at clip 1.5).
-6. **Thresholded edge sharpening** — a high-threshold unsharp mask on luma (`ENHANCE_USM_RADIUS = 1.4`, `ENHANCE_USM_AMOUNT = 0.60`, gate `T = ENHANCE_USM_THRESHOLD = 3`) restores crispness after denoising: detail below `0.5·T = 1.5` luma levels is ignored (flat-wall grain is not re-amplified), detail above `1.5·T = 4.5` is added fully, with a linear ramp between. In the legacy `gaussian`/`bilateral`/`none` modes, `ENHANCE_USM_RADIUS`/`AMOUNT`/`THRESHOLD` keep their original base/detail-coring or classic-USM meanings.
+6. **Thresholded edge sharpening** — a high-threshold unsharp mask on luma (`ENHANCE_USM_RADIUS = 1.4`, `ENHANCE_USM_AMOUNT = 0.60`, gate `T = ENHANCE_USM_THRESHOLD = 3`) restores crispness after denoising: detail below `0.5·T = 1.5` luma levels is ignored (flat-wall grain is not re-amplified), detail above `1.5·T = 4.5` is added fully, with a linear ramp between. In the classic `gaussian`/`bilateral`/`none` modes, `ENHANCE_USM_RADIUS`/`AMOUNT`/`THRESHOLD` keep their original base/detail-coring or classic-USM meanings.
 7. **Gentle global contrast** — luma gain `ENHANCE_CONTRAST_GAIN = 1.03` around LAB neutral `128`.
 8. **Chroma cleanup** — Gaussian blur on LAB `a`/`b` only (`ENHANCE_CHROMA_SIGMA = 4.0`), then optional chroma gain (`ENHANCE_COLOR_GAIN = 1.0`).
 9. **Optional stages (off by default)** — second fine-detail unsharp pass (`ENHANCE_EDGE_AMOUNT`, radius `0.6`), cubic upscaling (`ENHANCE_SCALE = 1.0`).
@@ -178,10 +237,11 @@ Kestrel E88 serves two video paths from the same validated UDP stream:
 
 - **Raw is never touched** — validated frames go straight to the raw `FrameHub`, recorder and plugins before the enhancer sees a copy. The raw path has no decode, re-encode or overlay. Photo capture and recording also use raw frames.
 - **Dedicated thread, latest frame only** — `FrameEnhancer` runs on its own thread with a single-slot pending buffer. If a new frame arrives while the previous pending frame is still waiting, the old one is overwritten and counted in `skipped_total`; latency cannot build up from queued frames.
-- **Lazy CPU use** — frames are submitted for enhancement only while at least one client is connected to `/mjpeg/enhanced`; raw-only viewers cost zero enhancement CPU. Temporal history is dropped after any 0.2 s gap between processed frames, so returning to Enhanced or a stalled stream never blends an old frame.
+- **Supervised worker** — a watchdog thread bounds each enhancement call: a hung enhance is abandoned after `ENHANCE_TIMEOUT_S`, the stream falls back to raw, and a generation guard guarantees the stale worker can never publish again. `POST /video/enhanced/reset` (or the drawer's **Reset enhanced** button) clears the fallback state and restarts the worker — recovery is verified by tests, no app restart needed.
+- **Lazy CPU use** — frames are submitted for enhancement only while at least one client is connected to `/mjpeg/enhanced`; raw-only viewers cost zero enhancement CPU. Hub fan-out is likewise skipped while no MJPEG client is connected (frame timestamps, the recorder and plugin delivery still update every frame). Temporal history is dropped after any 0.2 s gap between processed frames, so returning to Enhanced or a stalled stream never blends an old frame.
 - **Per-frame failure isolation** — if enhancement raises, the raw JPEG is published on the enhanced stream for that frame. After 3 consecutive failures (`failed_total`), the pipeline switches the enhanced hub to raw passthrough at runtime (`fallback: true`, `display: "raw"`). With `ENHANCE_ENABLED=false` the worker is not started and both paths serve raw frames.
-- **Stall handling** — after 5 s without frames, both hubs close their MJPEG clients and the console falls back to the **NO LIVE FEED** standby frame. The console's 2 s freshness check uses the raw frame timestamp, so enhanced and raw share the same live/stale state.
-- **Observability** — `/status` exposes `video.display` (`"enhanced"` or `"raw"`), `video.enhancement` (`enabled`, `active`, `fallback`, `processing_ms`, `p95_ms`, `processing_fps`, `processed_total`, `failed_total`, `skipped_total`, `clients`, `settings`, `samples`, `enhanced_frame_age_s`) and per-hub client counts (`mjpeg_clients_raw`, `mjpeg_clients_enhanced`). `PerformanceMonitor` keeps a rolling 100-sample window of processing durations.
+- **Stall handling** — both hubs track their own publish timestamps, so an enhanced-stream stall is detected independently of raw. After 5 s without frames, hubs close their MJPEG clients and the console falls back to the **NO LIVE FEED** standby frame. The console's 2 s freshness check uses the raw frame timestamp, so enhanced and raw share the same live/stale state. `GET /video/health` reports per-hub clients, ages, stalls and the enhancer state (`active` / `fallback` / `degraded` / `disabled`).
+- **Observability** — `/status` exposes `video.display` (`"enhanced"` or `"raw"`), the full `video.health` snapshot, `video.enhancement` (`enabled`, `active`, `fallback`, `processing_ms`, `p95_ms`, `processing_fps`, `processed_total`, `failed_total`, `skipped_total`, `clients`, `settings`, `samples`, `enhanced_frame_age_s`) and per-hub client counts (`mjpeg_clients_raw`, `mjpeg_clients_enhanced`). `PerformanceMonitor` keeps a rolling 100-sample window of processing durations.
 
 ### Research & benchmarks
 
@@ -193,6 +253,8 @@ Kestrel E88 serves two video paths from the same validated UDP stream:
 - **Brightness** — wall mean 154.4 → 155.6 and wood mean 67.8 → 66.3 with the 1.03 contrast gain, with no clipping problem (enhanced luma max 215).
 
 Benchmarks ran in WSL2 Ubuntu on an Intel i9-13900KF host with Python 3.15.3, OpenCV 5.1.0, simplejpeg 1.10.1 and NumPy 2.5.5, using the production `FrameEnhancer` via `scratch/bench_live_clean.py` with OpenCV's default threading (timings vary by ~1 ms with host load). Phone (S22 Plus) browser latency was **not** measured on this host — the numbers are host measurements and should be verified on the target device.
+
+**Runtime instrumentation.** `video.enhancement.stages_ms` reports rolling per-stage means (`decode`, `denoise`, `sharpen`, `color`, `encode`, `total`) in `/status` and the console diagnostics panel, and `ENHANCE_OPENCV_THREADS` optionally caps OpenCV's worker threads (`cv2.setNumThreads`; `0` keeps the auto default). The timings above were measured on the connected E88 with default OpenCV threading; after the live drone route became unavailable on this host the production numbers were not re-run — use the stage readout and the scripts in `scratch/` to re-measure on the target machine.
 
 **Per-operation microbenchmarks (640×480 real frame, 40 runs).**
 
@@ -297,6 +359,118 @@ manually sticks until the pad disconnects and reconnects. If the pad
 disconnects or the window loses focus while in Gamepad mode, the UI falls back
 to Keyboard mode after 500 ms and zeroes the throttle.
 
+### Touch — `Touch` mode
+
+On touch devices the drawer offers a **Touch** toggle that reveals two
+on-screen pads mapped like a Mode-2 transmitter:
+
+| Pad | Axes |
+|-----|------|
+| Left pad | Yaw (horizontal) / Throttle (vertical) |
+| Right pad | Roll (horizontal) / Pitch (vertical) |
+
+Pointer events drive the pads (multi-touch works, one pointer per pad), the
+knob follows the finger inside the pad, and releasing, hiding the tab or
+losing window focus neutralises both pads immediately. The same deadzone and
+per-axis inversion from *Input tuning* apply. Touch input owns the
+`ui:<client_id>` lease exactly like keyboard/gamepad input.
+
+**Touch lift-off behaviour** is configurable under *Input tuning → Touch
+lift-off* (persisted in `input.json`):
+
+| Mode | On releasing the touch pads (while armed) | Wire bytes |
+|------|-------------------------------------------|------------|
+| **Hover** *(default)* | Sticks stay centred under DirectStrategy — the drone holds its hover | throttle/yaw/pitch/roll = `128` (centred) |
+| **Idle** | The lease is released and the model drops to the latched idle mapping | throttle = `0` (motors idle) |
+
+The drawer shows the active behaviour as a plain-text label, and both modes
+keep the safety paths intact: hiding the tab, closing the browser or losing
+the 0.5 s input heartbeat always drops to **safe idle**, even right after a
+Hover lift-off (the console keeps its lease while hovering precisely so the
+failsafe stays armed).
+
+### Global hotkeys
+
+| Key | Action |
+|-----|--------|
+| <kbd>Space</kbd> | **E-Stop** (edge-triggered: one command per press; ignored while typing in an input field) |
+| <kbd>Escape</kbd> | Close the controls drawer |
+
+## 🔒 Arming & preflight
+
+The controller starts **disarmed** and the console shows a *Disarmed* safety
+pill. Arming runs the preflight check first:
+
+| Check | Meaning |
+|-------|---------|
+| `controller_running` | 25 Hz control loop thread is alive |
+| `receiver_running` | UDP video receiver is running |
+| `video_live` | A validated frame arrived within the last 2 s |
+| `axes_neutral` | Throttle and all sticks are centred |
+| `plugins_idle` | No autopilot plugin is currently running |
+
+While disarmed, motion axes and `takeoff`/plugin starts are rejected;
+**land**, **E-stop**, **calibrate** and **headless** always remain available,
+and both **Land** and **E-Stop** disarm the drone and neutralise the sticks.
+Arm via the drawer's *Safety* section (`POST /safety/arm`), via the WebSocket
+(`{"type": "arm"}`), or programmatically through `AppState.arm()`; failed
+arming returns the concrete preflight reasons.
+
+### Pilot ownership & command policy
+
+The controller has a single active pilot lease at a time (UI tab, `/ws`
+client, API or plugin). The current owner is visible in the drawer's *Input*
+section (`Control: this console / another client (id) / plugin X is flying /
+free`) with **Take control** and **Release control** buttons backed by
+`POST /control/take` and `POST /control/release`:
+
+- **Flight-affecting commands** — `takeoff`, `calibrate`,
+  `toggle_headless` and profile changes — are rejected while *another*
+  client actively owns the controls (`409 owned_by_other` / structured
+  `ControlResult`).
+- **Safety commands** — `land` and `estop` (`emergency_stop`) — are global:
+  any client can always stop the drone.
+- **A running plugin is not a pilot**: manual commands or real stick input
+  cancel it instead of being blocked, and it never blocks other clients.
+- **Take control** is the explicit override: it cancels a running plugin or
+  replaces a stuck/foreign lease, centres the sticks and hands the lease to
+  the calling console. Arbitrary implicit takeovers via stick input stay
+  rejected while another pilot is active.
+- Disarming, failsafes and lease timeouts reset ownership; an expired lease
+  never blocks anyone.
+
+> The full rationale lives in [ADR 0004](docs/decisions/0004-pilot-ownership-and-command-policy.md);
+> the console state machine, touch lift-off and honest capture decisions in
+> [ADR 0005](docs/decisions/0005-console-input-state-machine-touch-liftoff-and-honest-capture.md).
+
+The console mirrors the *controller's accepted state* (not local intent):
+axes displays, mode pills and throttle all sync from the controller
+snapshot, and every disarmed transition or rejected input clears the
+console's local throttle/keys so no stale input is ever re-sent.
+
+### Autopilot plugins
+
+Optional open-loop manoeuvres (`TimedHover`, `SlowRotate`, `Figure8`,
+`Circle`, `Square`) run through a single-plugin safety envelope in
+`PluginManager` (enable with `PLUGINS_ENABLED=true`):
+
+1. **Preflight gate** — a start is refused unless the drone is armed, the
+   video stream is live, the sticks are neutral and no plugin is running;
+   the plugin never takes control on a failed start.
+2. **Countdown** — after taking control the plugin announces a start
+   countdown (`AUTOPILOT_START_COUNTDOWN_S`, default 2 s) that can be
+   aborted by disarm, another client taking control, or any real manual
+   input.
+3. **Runtime aborts** — while flying, the plugin self-aborts (releasing
+   control to safe idle) when the video goes stale, the drone is disarmed,
+   the owner changes, or the video receiver stops. Latched all-zero neutral
+   polls are *not* treated as pilot activity, but any real stick movement,
+   abs/touch input or flight command cancels the plugin immediately.
+4. **Status** — the drawer's plugin section shows running/countdown/last-abort
+   state; `/status` exposes the same under `plugins.status`. Plugins speak
+   normalised axes only and default to centred hover (`byte 128`), never a
+   climb.
+
 ## 🎚️ Flight profiles
 
 Select **Precise** (default), **Normal** or **Aggressive** under *Flight
@@ -343,13 +517,36 @@ readouts, quadrants and a wider controls drawer on desktop monitors:
   stick). They scale with the screen on tablets and desktop and are hidden on
   phones, where the numeric readout still gives stick feedback.
 - **Side-tucked controls** — a translucent handle on the right edge opens a
-  glass controls drawer with Keyboard/Gamepad toggle, Takeoff/Land/E-Stop,
-  Headless/Calibrate, flight profile selector, **Video** toggle
-  (Raw/Enhanced), Photo and Record, plus Plugins when enabled. Close it with
-  ×, a tap on the dimmed backdrop, or Escape.
+  glass controls drawer with a Keyboard/Gamepad/Touch mode toggle,
+  **Safety** (Arm/Disarm + live preflight text and mode), an **ownership
+  line** with **Take control** / **Release control** buttons, Takeoff/Land/
+  E-Stop, Headless/Calibrate (plus **Flip** when `FLIP_ENABLED=true`), flight
+  profile selector, **Input tuning** (deadzone slider, per-axis invert
+  switches, ±15 yaw/roll/pitch trim sliders matching the stock finetune,
+  key-binding selects, the Touch lift-off toggle and label — all persisted,
+  with **Reset tuning** plus **Export/Import JSON**), **Video** toggle
+  (Raw/Enhanced) with a live enhanced-stream health line, a **Reset enhanced**
+  button and a **Rotate feed** (`Bx`) button, Photo and Record, a **Capture**
+  list with download and delete links, a **Diagnostics** panel (loop
+  Hz/jitter, video fps/drop/clients/camera-type, enhancer per-stage timings,
+  event counts + JSONL download) and a **Plugins** section showing the
+  running/countdown/last-abort status per plugin.
+  Close it with ×, a tap on the dimmed backdrop, or Escape.
+- **Honest capture feedback** — Photo refuses to save from a stale stream
+  ("Video stream is stale — photo not saved"), and stopping a recording
+  reports the real outcome: failed recordings surface their error instead
+  of a fake filename, short recordings label their FPS as *(estimated)*,
+  and the record button flips to Stop while a session is active.
 - **Touch & safe areas** — overlays fade to 95% opacity on phones and tablets,
   controls use ≥40 px touch targets and respect `env(safe-area-inset-*)` for
   notched phones in landscape.
+
+The browser pushes input snapshots over a dedicated `/ws/ui` WebSocket
+(~30 Hz while active, 10 Hz heartbeat) instead of being polled from the
+server; the NiceGUI timer reads the latest snapshot from an in-process
+registry, so UI updates stay on the event loop with no per-tick JS round
+trip. Hiding the tab, losing focus or disconnecting releases the client's
+controller lease immediately.
 
 `/mjpeg` and `/stream` are interchangeable **raw** MJPEG endpoints (frames
 forwarded untouched). `/mjpeg/enhanced` and `/stream/enhanced` serve the
@@ -370,30 +567,81 @@ All endpoints are served on the same origin as the console
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/` | NiceGUI console |
-| `GET` | `/health` | Liveness, drone type and start timestamp |
-| `GET` | `/capabilities` | Supported commands / features |
-| `GET` | `/status` | Control state, axes, video link + enhancement stats, recording and plugins |
+| `GET` | `/health` | Liveness, drone type, wall-clock `started_at` (Unix seconds) and monotonic `uptime_s` |
+| `GET` | `/capabilities` | Supported commands / features, including `camera_type` and `flip`/`camera_rotate`/`camera_switch` flags |
+| `GET` | `/status` | Control state, axes, safety, video link + enhancement stats, input config, diagnostics counters, recording and plugins |
 | `GET` | `/mjpeg` | Raw live MJPEG stream (untouched drone JPEGs) |
 | `GET` | `/stream` | Alias of `/mjpeg` |
 | `GET` | `/mjpeg/enhanced` | Opt-in enhanced display MJPEG stream (raw fallback) |
 | `GET` | `/stream/enhanced` | Alias of `/mjpeg/enhanced` |
-| `POST` | `/capture/photo` | Save the latest raw frame to `captures/` |
-| `POST` | `/capture/video/start` | Start MJPEG-in-AVI recording (20 fps) |
-| `POST` | `/capture/video/stop` | Stop recording and return the filename |
-| `GET` | `/capture/status` | `{"recording": bool}` |
+| `POST` | `/capture/photo` | Save the latest raw frame to `captures/` (503 when the stream is stale) |
+| `POST` | `/capture/video/start` | Start MJPEG-in-AVI recording (measured FPS written into the AVI) |
+| `POST` | `/capture/video/stop` | Stop recording; 422 with the real error when the session failed |
+| `GET` | `/capture/status` | `{"recording": bool, "info": {...}, "last_result": {status, filename, frames, fps, error}}` |
+| `GET` | `/captures` | Capture manager list (name, kind, size, modified, url) |
+| `GET` | `/captures/{name}` | Download a photo (JPEG) or recording (AVI) |
+| `DELETE` | `/captures/{name}` | Delete a capture (409 while it is the active recording) |
 | `GET` | `/plugins` | Available and running plugins (requires plugins enabled) |
-| `POST` | `/plugins/{name}/start` | Start a plugin |
+| `POST` | `/plugins/{name}/start` | Start a plugin (409 when disarmed, preflight fails or another is running) |
 | `POST` | `/plugins/{name}/stop` | Stop a plugin |
-| `WS` | `/ws` | External control + heartbeat socket |
+| `GET` | `/control/owner` | Ownership snapshot (owner, active, plugin flag, mode) |
+| `POST` | `/control/take` | Explicitly take the pilot lease (cancels plugins/foreign leases); 409 when disarmed |
+| `POST` | `/control/release` | Release the caller's pilot lease; 409 when not the owner |
+| `GET` | `/safety/status` | Armed flag + preflight checks/reasons/mode |
+| `POST` | `/safety/arm` | Arm after preflight; 409 with `reasons` when rejected |
+| `POST` | `/safety/disarm` | Disarm and neutralise controls |
+| `GET` | `/input/config` | Current input tuning (deadzone, invert flags, yaw/roll/pitch trims ±15, profile, key bindings, touch release mode) |
+| `PUT` | `/input/config` | Validate + persist input tuning and apply it live (409 when another pilot blocks the profile change) |
+| `POST` | `/input/config/reset` | Restore factory input tuning defaults |
+| `GET` | `/input/config/export` | Download the current tuning as `kestrel-e88-input.json` |
+| `POST` | `/input/config/import` | Import a previously exported tuning document |
+| `GET` | `/video/health` | Per-hub/stage health: raw + enhanced clients, ages, stalls, enhancer state, probed `camera_type` |
+| `POST` | `/video/enhanced/reset` | Clear enhancer fallback/timeouts and restart the worker (409 when disabled) |
+| `POST` | `/video/camera/rotate` | Send the stock `Bx` image-rotate command (409 when the video receiver is not running) |
+| `POST` | `/video/camera/switch` | Send the stock `By` camera-switch command (409 on the MJPEG variant or when the receiver is not running) |
+| `GET` | `/diagnostics` | Diagnostics snapshot (totals, dropped, pending, recent events) |
+| `GET` | `/diagnostics/export` | Download the current JSONL event log |
+| `WS` | `/ws` | External control + heartbeat socket (typed JSON messages) |
+| `WS` | `/ws/ui` | Browser input snapshot push (keyboard/gamepad/touch/commands) |
 
-`/status` reports `video.display` (`"enhanced"` or `"raw"`) and a
-`video.enhancement` block with `enabled`, `active`, `fallback`,
+`/status` reports `video.display` (`"enhanced"` or `"raw"`), the probed
+`video.camera_type`, and a `video.enhancement` block with `enabled`, `active`, `fallback`,
 `processing_ms`, `p95_ms`, `processing_fps`, `processed_total`,
-`failed_total`, `skipped_total`, `clients` and the active `settings`.
-`video.mjpeg_clients` is the total across both hubs, split into
-`mjpeg_clients_raw` and `mjpeg_clients_enhanced`.
+`failed_total`, `skipped_total`, `clients`, per-stage `stages_ms` and the
+active `settings`. `video.mjpeg_clients` is the total across both hubs, split
+into `mjpeg_clients_raw` and `mjpeg_clients_enhanced`, and `video.health`
+carries the full per-hub/enhancer health snapshot (also available standalone
+on `/video/health`). `plugins.status` adds the plugin phase/countdown/
+last-abort summary, and `control` embeds the ownership snapshot alongside the
+axes and loop metrics.
+
+### HTTP security (no authentication by design)
+
+There is **no login** — this is a single-operator drone console. The
+`SecurityMiddleware` (`kestrel_e88/web/security.py`) still protects the HTTP
+surface:
+
+- **Host allowlist** — requests whose `Host` header is not `localhost`, an IP
+  literal or a configured `ALLOWED_HOSTS` entry get `400` (DNS-rebinding
+  defence). The configured `WEB_HOST` is always accepted.
+- **Same-origin / CSRF** — unsafe methods (`POST`/`PUT`/`PATCH`/`DELETE`) must
+  be same-origin: a matching `Origin` header (scheme-aware — an `https:`
+  origin is only accepted when the app itself is served over HTTPS) or a
+  browser `Sec-Fetch-Site` of `same-origin`/`none`; non-browser clients
+  (curl, scripts) that send neither header are allowed. Cross-origin
+  attempts get `403`.
+- **Security headers** on every response: `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a
+  `Content-Security-Policy` with `frame-ancestors 'none'` (clickjacking
+  defence).
+- **WebSocket authentication is intentionally waived** for this project; `/ws`
+  and `/ws/ui` are unauthenticated by design.
 
 ### WebSocket control (`/ws`)
+
+Every message is validated with a strict Pydantic schema (`kestrel_e88/web/schemas.py`):
+unknown message types, extra fields and non-finite numbers (`NaN`, `Infinity`)
+are rejected with an `error` reply and never reach the controller.
 
 ```jsonc
 // Analog sticks; also acts as the heartbeat (0.5 s failsafe for this source)
@@ -406,13 +654,68 @@ All endpoints are served on the same origin as the console
 {"type": "estop"}          // alias: "emergency_stop"
 {"type": "calibrate"}
 {"type": "toggle_headless"}
+{"type": "flip"}           // 0x08 flip/roll stunt; rejected unless FLIP_ENABLED=true and armed
+{"type": "ping"}           // round-trip check; replies {"type": "pong"}
+
+// Arming (motion/takeoff/plugins are rejected while disarmed)
+{"type": "arm"}            // ack: {"type": "ack", "command": "arm", "armed": true}
+                           // rejected: {"type": "error", "detail": "arm rejected", "reasons": [...]}
+{"type": "disarm"}         // ack: {"type": "ack", "command": "disarm", "armed": false}
 ```
 
-Disconnecting the socket resets the controls. Inputs from `/ws` are treated as
-a frontend source with a 0.5 s failsafe; plugins and other internal sources use
-the 1.0 s failsafe.
+Invalid messages get `{"type": "error", "detail": "..."}` and are ignored.
+`takeoff`, `calibrate`, `toggle_headless`, `flip`, and stick input are
+rejected with an error while disarmed or while another source actively owns
+the controls (`flip` additionally returns `flip_disabled` unless
+`FLIP_ENABLED=true`); `land` and `estop` are always accepted. A flood of malformed messages cannot
+spam the server log — repeated rejections are aggregated into a throttled
+summary while every client still receives its error reply.
 
-## 📡 Legacy E88 protocol
+Each connected `/ws` client is its own controller source (`ws:<id>`), so one
+client cannot overwrite or release another's sticks. Disconnecting the socket
+resets that client's controls and releases its lease. Inputs from `/ws` and
+`/ws/ui` are treated as frontend sources with the `FRONTEND_TIMEOUT_S` (0.5 s)
+failsafe; plugins and other internal sources use `CONTROL_FAILSAFE_TIMEOUT_S`
+(1.0 s).
+
+### Browser input push (`/ws/ui`)
+
+The console does not poll input from JavaScript with timers. `input.js` opens a
+`/ws/ui` socket and pushes an `UiInputSnapshot` roughly 30 times per second
+while keys/pads are active and 10 times per second as a heartbeat:
+
+```jsonc
+{
+  "client_id": "a1b2c3d4e5f6a7b8",  // 1–64 chars of [A-Za-z0-9_.:-]
+  "seq": 42,                        // monotonic per client; commands are consumed once per seq
+  "ts": 123.45,                     // client timestamp from performance.now() / 1000
+  "hidden": false,                  // true releases all keys, touch and the controller lease
+  "keys": ["w", "d"],               // mapped key names (lowercase letters or key names)
+  "gamepads": [{
+    "id": "Wireless Controller (STANDARD GAMEPAD Vendor: 054c ...)",
+    "connected": true,
+    "mapping": "standard",
+    "axes": [0.0, 0.0, 0.0, 0.0],   // up to 16 finite floats clamped to [-1, 1]
+    "buttons": [{"pressed": false, "value": 0.0}]  // up to 32 entries
+  }],
+  "touch": {"active": true, "left_x": 0.0, "left_y": 0.25, "right_x": 0.0, "right_y": 0.0},
+  "commands": ["estop"]             // edge-triggered command names (max 8, cleared after send)
+}
+```
+
+Invalid snapshots are dropped (debug-logged; malformed-message warnings are
+rate-limited so a flood of bad frames cannot spam the log). Each WebSocket
+connection is **bound to the first valid `client_id` it sends**: later
+snapshots must keep that id, a second connection cannot claim or evict an id
+that is still connected, and the registry entry plus controller lease are
+released only when the owning connection disconnects. The server stores the
+latest snapshot per client in `UiInputRegistry`
+(`kestrel_e88/web/ui_input.py`) with a 0.5 s stale window; the NiceGUI timer
+reads the registry in-process and drives the controller source
+`ui:<client_id>`, releasing that lease when snapshots go stale, `hidden`
+becomes true, or the socket disconnects.
+
+## 📡 E88 WiFi_CAM protocol
 
 ### Control link — UDP 8090
 
@@ -424,16 +727,43 @@ Frames are sent at **25 Hz** in the stock app's 8-byte format:
 
 - Cyclic sticks (roll/pitch/yaw) are centred at `128` within a `50..200` safe
   range; throttle maps upward from `128`.
-- Flag bits: `0x01` takeoff, `0x02` land, `0x04` stop, `0x10` headless,
-  `0x80` calibrate.
-- One-shot flags pulse for 20 ticks (0.8 s); E-stop pulses for 50 ticks (2 s).
+- Under `DirectStrategy` (Gamepad/Touch/plugins) a fully centred stick set
+  maps to **byte `128` everywhere — throttle `128` is hover, not idle**; the
+  latched idle frame is throttle byte `0` with centred cyclic. These wire
+  bytes are pinned by golden tests (`tests/test_control_contract.py`) and
+  asserted end-to-end against the fake drone.
+- Flag bits: `0x01` takeoff, `0x02` land, `0x04` stop, `0x08` flip/roll
+  stunt, `0x10` headless, `0x80` calibrate.
+- One-shot flags pulse for 20 ticks (0.8 s) — E-stop (`STOP_TICKS`) matches the
+  stock app's ~21-frame clear window; the `flip` flag pulses for 50 ticks
+  (~2 s at 25 Hz), matching the stock app's full-stick hold.
+- When disarmed and no one-shot pulse is pending, the stock idle snap packet
+  `AA 80 80 00 80 00 80 55` is sent at ~750 ms cadence instead of 25 Hz `0x66`
+  idle frames (`RC_IDLE_SNAP=true`, stock RESUME behaviour). Any pending pulse
+  drains at regular cadence first. Set `RC_IDLE_SNAP=false` for the previous
+  25 Hz `0x66` idle stream.
+- Per-axis trims (`trim_yaw`, `trim_roll`, `trim_pitch`, each ±15 raw bytes,
+  matching the stock finetune `MAX_FINETUNE_VALUE`) are added to the yaw,
+  roll and pitch bytes before framing and clamped to the `50..200` safe range.
+  They are persisted in the input config, exposed as UI sliders and included
+  in import/export/reset.
 - Sanitising nudges any stick or checksum byte equal to the `0x66` / `0x99`
   framing bytes forward by one. The checksum is the XOR of the sanitised roll,
   pitch, throttle, yaw and flags bytes, sanitised the same way.
 
 ### Video link — UDP 8080
 
-- The receiver sends the `Bv` start command to the drone's video port.
+- The receiver sends the `Bv` start command to the drone's video port and
+  waits up to 0.2 s for the stock camera-type probe reply
+  `55 00 01 00 00 00 01 99` (MJPEG, 8-byte control frames) or
+  `55 00 02 00 00 00 02 99` (H264, 20-byte control frames). Any other first
+  datagram is forwarded to the frame reassembler unchanged. The probed type is
+  reported as `camera_type` / `camera_type_name` in `/status`, `/video/health`
+  and `/capabilities`, and logged as a diagnostics event.
+- The receiver sends `Bw` (stop) before closing the video socket, `Bx` for
+  image rotate (`POST /video/camera/rotate` / **Rotate feed**) and `By` for
+  camera switch (`POST /video/camera/switch`, only offered when the probe
+  reports cameraType 2 — the stock app rejects it on the MJPEG variant).
 - Incoming `TZH`-framed (or raw) JPEG chunks are reassembled and strictly
   validated with `simplejpeg` (libjpeg-turbo).
 - Validated frames are published untouched to the raw path; partial or mid-gap
@@ -445,7 +775,7 @@ Frames are sent at **25 Hz** in the stock app's 8-byte format:
 
 | Supported | Not supported by firmware |
 |-----------|---------------------------|
-| Takeoff, land, E-stop, calibrate gyro, toggle headless | Turtle mode, flips, altitude hold, camera tilt/switch, speed control |
+| Takeoff, land, E-stop, calibrate gyro, toggle headless, flip/roll stunt (`0x08`, opt-in behind `FLIP_ENABLED`), per-axis trims ±15, camera image rotate (`Bx`), camera-type probe | Turtle mode, altitude hold, camera tilt, speed control; camera switch (`By`) only on cameraType 2 (rejected on our MJPEG cameraType 1) |
 
 ## ⚙️ Configuration
 
@@ -461,13 +791,26 @@ template.
 | `CONTROL_RATE` | `25.0` | Control packet rate in Hz |
 | `FRONTEND_TIMEOUT_S` | `0.5` | Frontend / browser axis failsafe in seconds |
 | `CONTROL_FAILSAFE_TIMEOUT_S` | `1.0` | Failsafe for non-frontend sources, e.g. plugins (seconds) |
-| `WEB_HOST` | `127.0.0.1` | Web UI / API bind address |
+| `WEB_HOST` | `127.0.0.1` | Web UI / API bind address (non-loopback logs a no-auth warning) |
 | `WEB_PORT` | `8000` | Web UI / API port |
+| `ALLOWED_HOSTS` | empty | Extra comma-separated hostnames accepted in the `Host` header |
 | `PLUGINS_ENABLED` | `false` | Enable optional open-loop manoeuvre plugins |
 | `CAPTURES_DIR` | `<repo>/captures` | Photo and video capture output directory |
+| `INPUT_CONFIG_PATH` | `<repo>/data/input.json` | Persisted input tuning (deadzone, inversion, profile, bindings) |
+| `DIAGNOSTICS_ENABLED` | `true` | Record flight diagnostics events and serve `/diagnostics` |
+| `DIAGNOSTICS_DIR` | `<repo>/logs/diagnostics` | JSONL diagnostics log directory |
+| `DIAGNOSTICS_MAX_BYTES` | `2000000` | Rotate the JSONL log when it reaches this size |
+| `DIAGNOSTICS_BACKUPS` | `3` | Number of rotated `.jsonl.N` backups kept |
 | `LOG_LEVEL` | `INFO` | Python log level |
 | `FLIGHT_LOG_CONTROLS` | `true` | Periodically log stick intent at debug level |
-| `RC_DEBUG_PACKETS` | `false` | Reserved; parsed but not currently wired to the adapter |
+| `RC_DEBUG_PACKETS` | `false` | Log outgoing E88 RC packets at debug level |
+| `RC_IDLE_SNAP` | `true` | While disarmed, send the stock `AA…55` idle snap packet at ~750 ms cadence instead of 25 Hz `0x66` idle frames |
+| `FLIP_ENABLED` | `false` | Enable the stock `0x08` flip/roll stunt command (`flip`); off by default as an indoor-safety hazard |
+
+Relative paths such as `CAPTURES_DIR`, `INPUT_CONFIG_PATH` and
+`DIAGNOSTICS_DIR` are resolved against the repository root. Parsing is strict:
+invalid or non-finite values fall back to the default and emit a warning
+instead of crashing startup.
 
 ### Enhancement tuning variables
 
@@ -479,20 +822,28 @@ values fall back to `nlmeans`.
 |----------|---------|-----------------|-------------|
 | `ENHANCE_ENABLED` | `true` | `true` / `false` | Start the enhancer worker; when `false`, both streams serve raw frames |
 | `ENHANCE_QUALITY` | `88` | 60–95 | Output JPEG quality |
-| `ENHANCE_DENOISE` | `nlmeans` | `nlmeans`, `gaussian`, `bilateral`, `none` | Default non-local means luma denoise + temporal blend; legacy modes keep Gaussian/bilateral base/detail coring or the plain optional-CLAHE/USM path |
+| `ENHANCE_DENOISE` | `nlmeans` | `nlmeans`, `gaussian`, `bilateral`, `none` | Default non-local means luma denoise + temporal blend; classic modes keep Gaussian/bilateral base/detail coring or the plain optional-CLAHE/USM path |
 | `ENHANCE_NLM_H` | `3.0` | 0–20 (`0` disables NLM) | Non-local means luma strength (`h`; fixed 7×7 template/search windows) |
 | `ENHANCE_TEMPORAL_ALPHA` | `0.55` | 0–0.9 (`0` disables) | Max blend weight of the previous denoised luma for still pixels (motion gate 2–10 luma levels; history resets after a 0.2 s gap) |
-| `ENHANCE_CLAHE_CLIP` | `0.0` | 0–8 (`0` disables) | CLAHE clip limit (fixed 8×8 tile grid) applied after denoise in `nlmeans` mode or to the base in legacy modes; off by default because it amplified wall grain |
-| `ENHANCE_USM_RADIUS` | `1.4` | 0.3–5.0 | Thresholded edge-sharpen Gaussian radius (in legacy `gaussian` mode also the base radius; classic USM radius in `none`) |
-| `ENHANCE_USM_AMOUNT` | `0.60` | 0–2.0 (`0` = no boost) | Edge-sharpen strength in `nlmeans` mode; legacy `gaussian`/`bilateral` modes treat it as detail boost × (`1 + amount`) |
-| `ENHANCE_USM_THRESHOLD` | `3` | 0–30 | Edge-sharpen gate: detail below `0.5×T` ignored, above `1.5×T` full (`T=3` → 1.5–4.5 luma levels); `0` disables the gate (legacy soft-coring threshold in `gaussian`/`bilateral`; classic gate in `none`) |
+| `ENHANCE_CLAHE_CLIP` | `0.0` | 0–8 (`0` disables) | CLAHE clip limit (fixed 8×8 tile grid) applied after denoise in `nlmeans` mode or to the base in classic modes; off by default because it amplified wall grain |
+| `ENHANCE_USM_RADIUS` | `1.4` | 0.3–5.0 | Thresholded edge-sharpen Gaussian radius (in classic `gaussian` mode also the base radius; classic USM radius in `none`) |
+| `ENHANCE_USM_AMOUNT` | `0.60` | 0–2.0 (`0` = no boost) | Edge-sharpen strength in `nlmeans` mode; classic `gaussian`/`bilateral` modes treat it as detail boost × (`1 + amount`) |
+| `ENHANCE_USM_THRESHOLD` | `3` | 0–30 | Edge-sharpen gate: detail below `0.5×T` ignored, above `1.5×T` full (`T=3` → 1.5–4.5 luma levels); `0` disables the gate (classic soft-coring threshold in `gaussian`/`bilateral`; classic gate in `none`) |
 | `ENHANCE_CHROMA_SIGMA` | `4.0` | 0–6.0 (`0` disables) | Gaussian blur on LAB `a`/`b` chroma channels |
 | `ENHANCE_CONTRAST_GAIN` | `1.03` | 0.8–1.3 | Gentle global luma contrast around neutral 128 |
 | `ENHANCE_EDGE_AMOUNT` | `0.0` | 0–1.5 (`0` disables) | Optional second fine-detail unsharp pass (radius 0.6) |
 | `ENHANCE_COLOR_GAIN` | `1.0` | 0.5–1.6 | Optional LAB chroma gain around neutral 128 |
 | `ENHANCE_SCALE` | `1.0` | 1.0–2.0 | Optional cubic upscale; `1.0` keeps the native 640×480 frame |
+| `ENHANCE_OPENCV_THREADS` | `0` | 0–64 | Worker threads for OpenCV (`cv2.setNumThreads`); `0` keeps OpenCV's auto default |
+
+`video.enhancement.stages_ms` in `/status` (and the console diagnostics panel)
+reports per-stage averages for `decode`, `denoise`, `sharpen`, `color`,
+`encode` and `total`.
 
 ### Plugin tuning variables
+
+All plugin parameters are validated and clamped by `PluginSettings`; invalid
+values fall back to defaults with a warning.
 
 | Variable | Default | Plugin |
 |----------|---------|--------|
@@ -503,23 +854,45 @@ values fall back to `nlmeans`.
 | `AUTOPILOT_SQUARE_TURN_S` | `1.0` | `SquareManeuverPlugin` |
 | `AUTOPILOT_SQUARE_SPEED` | `0.30` | `SquareManeuverPlugin` |
 | `AUTOPILOT_SQUARE_YAW_SPEED` | `0.6` | `SquareManeuverPlugin` |
+| `AUTOPILOT_HOVER_DURATION_S` | `8.0` | `TimedHoverPlugin` |
+| `AUTOPILOT_HOVER_THROTTLE` | `0.0` | All plugins — normalised hover under DirectStrategy (protocol byte 128); positive climbs, negative sinks |
+| `AUTOPILOT_START_COUNTDOWN_S` | `2.0` | All plugins — abortable countdown between preflight and takeoff |
+| `AUTOPILOT_ROTATE_DURATION_S` | `6.0` | `SlowRotatePlugin` |
+| `AUTOPILOT_ROTATE_YAW` | `0.25` | `SlowRotatePlugin` |
+| `AUTOPILOT_FIGURE8_LEG_S` | `1.5` | `Figure8Plugin` |
+| `AUTOPILOT_FIGURE8_TURN_S` | `0.8` | `Figure8Plugin` |
+| `AUTOPILOT_FIGURE8_SPEED` | `0.25` | `Figure8Plugin` |
+| `AUTOPILOT_FIGURE8_YAW_SPEED` | `0.5` | `Figure8Plugin` |
 
 ## 🛡️ Safety model
 
 | Guard | Behaviour |
 |-------|-----------|
-| **25 Hz control loop** | Stock app cadence; one-shot flags pulse for 20 ticks (0.8 s), E-stop for 50 ticks (2 s) |
-| **Failsafe watchdog** | Browser/UI input is neutralised after 0.5 s (other sources 1.0 s) |
+| **25 Hz control loop** | Stock app cadence; one-shot flags and E-stop pulse for 20 ticks (0.8 s), flip holds `0x08` for 50 ticks (~2 s) |
+| **Disarmed by default** | Motion axes, `takeoff`, `flip` and plugin starts are rejected until preflight passes and `/safety/arm` (or WS `arm`) succeeds; `land`, `estop`, `calibrate` and `toggle_headless` remain available |
+| **Disarmed idle snap** | While disarmed (and no pulse is draining) the link sends the stock `AA…55` snap at ~750 ms instead of 25 Hz frames; `RC_IDLE_SNAP=false` falls back to `0x66` idle frames |
+| **Flip opt-in** | The `0x08` flip/roll stunt is disabled unless `FLIP_ENABLED=true`; even then it requires armed state and an unowned/own pilot lease (`flip_disabled` / `disarmed` / `owned_by_other`) |
+| **Preflight gate** | Arm requires running control loop + video receiver, a frame within 2 s, neutral sticks and no running plugin; failures return concrete `reasons` |
+| **Per-source leases** | `FlightController` has one writer; each source (`ui:<id>`, `ws:<id>`, plugins) owns its own lease and releasing one never affects another |
+| **Failsafe watchdog** | Browser/UI input is neutralised after `FRONTEND_TIMEOUT_S` (0.5 s); other sources after `CONTROL_FAILSAFE_TIMEOUT_S` (1.0 s) |
 | **Abs-mode failsafe** | Falls back to latched idle; fresh gamepad input restores direct mapping |
-| **Latched-throttle resets** | Land, E-stop, calibrate, mode switch, window blur / tab hide, WebSocket disconnect |
+| **Latched-throttle resets** | Land, E-stop, calibrate, mode switch, disarm/re-arm, any rejected input, window blur / tab hide, heartbeat loss, WebSocket disconnect |
 | **Gamepad fallback** | Disconnect or blur in Gamepad mode falls back to Keyboard after 500 ms and zeroes throttle |
 | **Single `Bv` guard** | Starting a second video receiver raises `RuntimeError` |
 | **Corrupt-frame drop** | `simplejpeg` validates every frame; partial or invalid JPEGs are dropped |
+| **Input validation** | `/ws` and `/ws/ui` payloads are Pydantic-validated; non-finite/non-numeric axes are rejected; stick values are clamped with the shared finite `clamp_axis` |
+| **HTTP surface** | Host allowlist (`400` on unknown hosts) and same-origin/CSRF checks on unsafe methods (`403`); no login by design and WebSocket auth is intentionally waived |
+| **Path safety** | Capture downloads/deletes and input-config paths reject traversal; active recording cannot be deleted |
 | **Raw video isolation** | The enhancer never modifies raw `/mjpeg`, photo capture, recording or plugin frames |
 | **Enhancement fallback** | A failed enhanced frame passes the raw JPEG through; 3 consecutive failures switch the enhanced stream to raw passthrough (`fallback: true`) |
 | **Freshness over completeness** | Single-slot latest-frame buffer overwrites stale pending frames (`skipped_total`) rather than queueing latency |
 | **Packet sanitiser** | Stick bytes and checksum are nudged past the `0x66` / `0x99` framing bytes |
-| **Plugin auto-stop** | Manual stick or button input stops any running plugin |
+| **Plugin auto-stop** | Manual stick or button input stops any running plugin; only one plugin may run at a time; stop/complete always releases controller permission |
+| **Plugin safety envelope** | Starts pass a preflight gate (armed, video live, sticks neutral, idle), honour a configurable countdown with abort, and self-abort on stale video, disarm, owner change or receiver stop; the drawer shows running/countdown/last-abort status |
+| **Ownership policy** | Flight-affecting commands and profile changes are rejected while another pilot actively owns the lease; `land`/`estop` stay global; plugins never block; **Take control** is the explicit override |
+| **Single console truth** | The UI mirrors the controller's accepted axes/armed/mode and resets its local throttle/keys on every disarmed transition or rejected push, so stale input is never re-sent |
+| **Honest capture results** | Photos refuse stale frames; failed recordings surface their error (422 / UI warning) instead of a fake filename; short recordings mark FPS as estimated |
+| **Diagnostics** | Rotated JSONL event log with bounded ring buffer and export; control loop, video, security and plugin events are recorded |
 
 > [!WARNING]
 > Failsafes are a safety net, not a licence to fly near people or fragile
@@ -541,7 +914,16 @@ uv run ty check --python .venv kestrel_e88
 ```
 
 `uv sync` creates `.venv` from `pyproject.toml` and `uv.lock` and installs the
-dev dependency group (`pytest`, `httpx`, `ruff`, `ty`).
+dev dependency group (`pytest`, `httpx`, `ruff`, `ty`). The same checks run in
+CI via [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`uv sync
+--frozen`, Ruff, ty, pytest on Python 3.12). Two fake-drone test layers run
+without hardware: `tests/test_fake_drone_integration.py` exercises the
+receiver → raw hub → enhancer path against the localhost fake drone in
+`scratch/`, and `tests/test_fake_drone_e2e.py` flies a full scenario over real
+UDP sockets — arming, plugin envelope, takeoff/hover, absolute axes, photo,
+recording, E-Stop and yaw — asserting the actual 8-byte protocol bytes
+(including hover `128`, full-scale `255` and the takeoff/stop flag pulses)
+received by the fake drone.
 
 ### Reference scripts & benchmarks
 
@@ -556,20 +938,30 @@ the script index and how to run them.
 ```text
 kestrel_e88/               repo root
 ├── kestrel_e88/
-│   ├── config.py          Settings/EnhancementSettings dataclasses + .env loader
-│   ├── runtime.py         AppState (model, controller, receiver, hubs, plugins)
+│   ├── config.py          Settings/EnhancementSettings/PluginSettings + .env loader
+│   ├── runtime.py         AppState (model, controller, receiver, hubs, services),
+│   │                      preflight, input-config application with ownership guard
 │   ├── models/            Stick model, control profiles, video frame
-│   ├── control/           Control strategies + 25 Hz FlightController
-│   ├── protocol/          Legacy RC packet encoder + UDP MJPEG video adapter
-│   ├── services/          Video pipeline (raw/enhanced hubs, pump, recorder),
-│   │                      FrameEnhancer + PerformanceMonitor, Plugins
-│   └── web/               FastAPI app, NiceGUI UI, REST/WS API, static assets
-├── tests/                 pytest suite (control, protocol, video, enhancement,
-│                          API, UI)
-├── docs/                  README screenshot + enhancement comparison images
+│   ├── control/           clamp_axis, command constants/aliases, control strategies
+│   │                      + 25 Hz FlightController (leases, ownership, commands)
+│   ├── protocol/          E88 RC packet encoder + UDP MJPEG video adapter
+│   ├── services/          Video pipeline (raw/enhanced hubs, stall watchdog),
+│   │                      FrameEnhancer, PerformanceMonitor, CaptureService
+│   │                      (session state machine), DiagnosticsRecorder,
+│   │                      InputConfigStore, PluginManager (safety envelope)
+│   └── web/               FastAPI app factory, SecurityMiddleware, NiceGUI UI,
+│                          console input state machine, REST/WS API, Pydantic
+│                          schemas, UI input registry, static assets
+├── tests/                 pytest suite (control + wire-byte goldens, protocol,
+│                          video, enhancement, capture, diagnostics, config,
+│                          security, API/WS, UI, console state machine,
+│                          fake-drone integration + full-flight e2e)
+├── docs/                  README screenshot + enhancement comparison images,
+│                          plans/ and decisions/ (ADRs)
 ├── scratch/               Reference Playwright checks, fake drone and benchmarks
+├── .github/workflows/     CI workflow (uv sync --frozen, ruff, ty, pytest)
 ├── .env.example           Configuration template
-├── pyproject.toml         Project metadata, dependencies, tool config
+├── pyproject.toml         Project metadata, dependencies, console script, tool config
 ├── uv.lock                Locked dependency versions
 └── README.md
 ```

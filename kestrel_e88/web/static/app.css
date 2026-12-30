@@ -96,25 +96,20 @@ body {
 /* Simulated standby frame fills the stage behind the raw feed until
    validated live frames arrive. */
 .video-placeholder {
-  object-fit: cover;
+  object-fit: contain;
   opacity: 1;
   transition: opacity 0.35s ease;
 }
 
-/* Raw frames stay uncropped on phones/tablets; on wide desktop screens the
-   4:3 feed fills the whole display instead of leaving pillarbox bars. */
+/* Raw frames stay uncropped on every viewport: obstacles and distances are
+   judged from the untouched 4:3 feed, so pillarboxing is preferred to
+   cropping. */
 .video-feed {
   z-index: 1;
   object-fit: contain;
   background: transparent;
   opacity: 0;
   transition: opacity 0.25s ease;
-}
-
-@media (min-width: 1100px) and (min-aspect-ratio: 3/2) {
-  .video-feed {
-    object-fit: cover;
-  }
 }
 
 .media-column.video-live .video-feed {
@@ -861,6 +856,259 @@ body {
 @media (max-width: 380px) {
   .gamepad-pill {
     display: none;
+  }
+}
+
+/* ------------------------------------------------------ touch joysticks -- */
+
+.touch-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+
+.console-root.touch-mode .touch-overlay {
+  opacity: 1;
+  visibility: visible;
+}
+
+.touch-pads {
+  position: absolute;
+  inset: 0;
+}
+
+.touch-pad {
+  position: absolute;
+  bottom: calc(clamp(24px, 5vmin, 56px) + var(--safe-bottom));
+  width: clamp(104px, 23vmin, 190px);
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(15, 23, 42, 0.28), rgba(4, 10, 20, 0.62));
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#touch-left {
+  left: calc(clamp(16px, 4vmin, 44px) + var(--safe-left));
+}
+
+#touch-right {
+  right: calc(clamp(16px, 4vmin, 44px) + var(--safe-right));
+}
+
+.touch-pad.active {
+  border-color: rgba(52, 211, 153, 0.8);
+  box-shadow: 0 0 22px rgba(52, 211, 153, 0.25);
+}
+
+.touch-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 38%;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  background: rgba(52, 211, 153, 0.75);
+  box-shadow: 0 0 14px rgba(52, 211, 153, 0.55);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.touch-caption {
+  position: absolute;
+  left: 50%;
+  bottom: -1.7em;
+  transform: translateX(-50%);
+  color: rgba(226, 232, 240, 0.82);
+  font-size: var(--caption-font);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+.console-root.touch-mode .axis-overlay {
+  opacity: 0;
+}
+
+/* ---------------------------------------------- drawer feature panels -- */
+
+.safety-state {
+  font-size: var(--btn-font);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fca5a5;
+}
+
+.preflight-text {
+  font-size: var(--readout-font);
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.safety-pill {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #fecaca;
+}
+
+.capture-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.capture-empty {
+  font-size: var(--readout-font);
+  color: var(--muted);
+}
+
+.capture-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.capture-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.capture-name {
+  overflow: hidden;
+  font-size: var(--readout-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capture-size {
+  font-size: var(--caption-font);
+  color: var(--muted);
+}
+
+.capture-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.capture-download,
+.diag-download {
+  color: #a7f3d0;
+  font-size: var(--readout-font);
+  text-decoration: underline;
+}
+
+.capture-delete.q-btn {
+  min-height: 0;
+  padding: 2px 6px;
+  color: #fca5a5;
+  font-size: var(--caption-font);
+}
+
+.tuning-label,
+.diag-line {
+  font-size: var(--readout-font);
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+
+.diag-line {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--caption-font);
+}
+
+.switch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+
+.tuning-switch {
+  font-size: var(--readout-font);
+}
+
+.binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.binding-label {
+  font-size: var(--readout-font);
+  color: #cbd5e1;
+}
+
+.binding-select {
+  min-width: 116px;
+}
+
+.trim-slider {
+  width: 148px;
+}
+
+.owner-line {
+  font-size: var(--readout-font);
+  line-height: 1.4;
+  color: #fde68a;
+}
+
+.owner-grid {
+  margin-top: 4px;
+}
+
+.plugin-status,
+.enhanced-status {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tuning-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tuning-export {
+  color: #a7f3d0;
+  font-size: var(--readout-font);
+  text-decoration: underline;
+}
+
+.tuning-upload {
+  width: 100%;
+}
+
+.touch-release-label {
+  white-space: normal;
+}
+
+@media (max-width: 560px) {
+  .touch-pad {
+    width: clamp(96px, 27vmin, 140px);
   }
 }
 

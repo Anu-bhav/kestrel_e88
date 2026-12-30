@@ -3,6 +3,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Protocol
 
+from kestrel_e88.control.axes import clamp_axis
+
 if TYPE_CHECKING:  # pragma: no cover - import cycle guard
     from kestrel_e88.models.base_rc import BaseRCModel
 
@@ -33,19 +35,19 @@ class IncrementalStrategy(ControlStrategy):
     def update(self, model: BaseRCModel, dt: float, axes: dict[str, float]) -> None:
         model.update_axes(
             dt,
-            axes.get("throttle", 0.0),
-            axes.get("yaw", 0.0),
-            axes.get("pitch", 0.0),
-            axes.get("roll", 0.0),
+            clamp_axis(axes.get("throttle", 0.0)),
+            clamp_axis(axes.get("yaw", 0.0)),
+            clamp_axis(axes.get("pitch", 0.0)),
+            clamp_axis(axes.get("roll", 0.0)),
         )
 
 
 class DirectStrategy(ControlStrategy):
-    """Absolute stick mapping for the gamepad.
+    """Absolute stick mapping for the gamepad/touch controls.
 
     The throttle stick is spring-centred, so 0 means mid-stick (hover),
     -1 means idle and +1 means full. Throttle is mapped to 0..1 before
-    scaling so the legacy adapter's 128..200 -> 0..255 mapping puts a centred
+    scaling so the E88 adapter's 128..200 -> 0..255 mapping puts a centred
     stick on protocol byte 128 (hover) instead of idle 0.
     """
 
@@ -53,7 +55,9 @@ class DirectStrategy(ControlStrategy):
         del dt  # direct mapping is stateless
         expo = model.expo_factor
         for axis, value in axes.items():
-            value = max(-1.0, min(1.0, float(value)))
+            if axis not in {"throttle", "yaw", "pitch", "roll"}:
+                continue
+            value = clamp_axis(value)
             if axis == "throttle":
                 value = (value + 1.0) / 2.0
             elif expo:
@@ -79,13 +83,13 @@ class LatchedThrottleStrategy(ControlStrategy):
         model.update_axes(
             dt,
             0.0,
-            axes.get("yaw", 0.0),
-            axes.get("pitch", 0.0),
-            axes.get("roll", 0.0),
+            clamp_axis(axes.get("yaw", 0.0)),
+            clamp_axis(axes.get("pitch", 0.0)),
+            clamp_axis(axes.get("roll", 0.0)),
         )
         model.throttle = saved_throttle
 
-        target_value = max(-1.0, min(1.0, float(axes.get("throttle", 0.0))))
+        target_value = clamp_axis(axes.get("throttle", 0.0))
         target_raw = model._scale_normalised(target_value)
         current = model.throttle
         if current == target_raw:

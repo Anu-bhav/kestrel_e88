@@ -6,7 +6,7 @@ import pytest
 
 from kestrel_e88.control.flight_controller import FlightController
 from kestrel_e88.control.strategies import DirectStrategy, LatchedThrottleStrategy
-from kestrel_e88.models.cooingdv_rc import CooingdvRcModel
+from kestrel_e88.models.e88_rc import E88RcModel
 
 
 class CaptureAdapter:
@@ -24,9 +24,9 @@ class CaptureAdapter:
 
 
 def test_default_profile_is_precise_and_presets_are_gentle() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     assert model.profile.name == "precise"
-    presets = CooingdvRcModel.PRESETS
+    presets = E88RcModel.PRESETS
     assert (
         presets["precise"].accel_ratio
         < presets["normal"].accel_ratio
@@ -53,7 +53,7 @@ def test_default_profile_is_precise_and_presets_are_gentle() -> None:
 
 
 def test_latched_throttle_ramps_and_holds() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     model.set_strategy(LatchedThrottleStrategy())
     model.update(0.04, {"throttle": 0.5, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
     assert 128 < model.throttle < 200
@@ -68,7 +68,7 @@ def test_latched_throttle_ramps_and_holds() -> None:
 
 
 def test_direct_strategy_maps_throttle_and_cyclic() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     model.set_strategy(DirectStrategy())
     model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
     assert model.throttle == 164
@@ -80,7 +80,7 @@ def test_direct_strategy_maps_throttle_and_cyclic() -> None:
 
 
 def test_controller_mode_switch_resets_model() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     controller = FlightController(model, CaptureAdapter())
     controller.set_mode("abs")
     assert isinstance(model.strategy, DirectStrategy)
@@ -93,9 +93,12 @@ def test_controller_mode_switch_resets_model() -> None:
 
 
 def test_takeoff_uses_mode_specific_hover_throttle() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     adapter = CaptureAdapter()
     controller = FlightController(model, adapter)
+    with pytest.raises(RuntimeError, match="disarmed"):
+        controller.command("takeoff")
+    controller.arm()
     controller.command("takeoff")
     assert model.takeoff_flag is True
     assert controller.throttle_dir == 0.5
@@ -107,25 +110,30 @@ def test_takeoff_uses_mode_specific_hover_throttle() -> None:
 
 
 def test_land_and_estop_reset_controls() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     controller = FlightController(model, CaptureAdapter())
-    controller.set_axes_from("ui", 1.0, 1.0, 1.0, 1.0)
+    controller.arm()
+    assert controller.set_axes_from("ui", 1.0, 1.0, 1.0, 1.0) is True
     controller.command("land")
     assert model.throttle == 128
     assert model.yaw == 128
     assert model.pitch == 128
     assert model.roll == 128
     assert model.land_flag is True
+    assert controller.armed is False
 
+    controller.arm()
     controller.set_axes_from("ui", 1.0, 1.0, 1.0, 1.0)
     controller.command("estop")
     assert model.throttle == 128
     assert model.stop_flag is True
+    assert controller.armed is False
 
 
 def test_abs_failsafe_falls_back_to_idle_not_hover() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     controller = FlightController(model, CaptureAdapter())
+    controller.arm()
     controller.set_mode("abs")
     controller.set_axes_from("ui", 0.0, 0.0, 0.0, 0.5)
     model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.5})
@@ -139,8 +147,10 @@ def test_abs_failsafe_falls_back_to_idle_not_hover() -> None:
     assert model.throttle == 128  # idle, not hover
     assert model.roll == 128
     assert controller.mode == "abs"
+    assert controller.armed is False
 
-    # Fresh gamepad input restores direct absolute mapping.
+    # Fresh gamepad input after re-arming restores direct absolute mapping.
+    controller.arm()
     controller.set_axes_from("ui", 0.0, 0.0, 0.0, 0.5)
     model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.5})
     assert isinstance(model.strategy, DirectStrategy)
@@ -149,9 +159,10 @@ def test_abs_failsafe_falls_back_to_idle_not_hover() -> None:
 
 
 def test_controller_failsafe_neutralises_sticks() -> None:
-    model = CooingdvRcModel()
+    model = E88RcModel()
     adapter = CaptureAdapter()
     controller = FlightController(model, adapter)
+    controller.arm()
     controller.start()
     try:
         controller.set_axes_from("ui", 1.0, 1.0, 1.0, 1.0)
@@ -161,5 +172,6 @@ def test_controller_failsafe_neutralises_sticks() -> None:
         assert controller.last_control_source == "failsafe"
         assert model.throttle == 128
         assert model.yaw == 128
+        assert controller.armed is False
     finally:
         controller.stop()

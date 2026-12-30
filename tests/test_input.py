@@ -3,14 +3,17 @@ from __future__ import annotations
 import pytest
 
 from kestrel_e88.web.input import (
+    apply_stick_deadzone,
     axes_from_pressed_keys,
     gamepad_axes,
+    gamepad_button_value,
     gamepad_short_label,
     held_throttle_dir,
     is_playstation_gamepad,
     next_gamepad_command,
     next_latched_throttle,
     pick_gamepad,
+    touch_axes,
 )
 
 
@@ -75,3 +78,102 @@ def test_non_playstation_gamepad_label() -> None:
     assert is_playstation_gamepad("Xbox 360 Controller (XInput STANDARD GAMEPAD)") is False
     assert gamepad_short_label("Xbox 360 Controller (XInput STANDARD GAMEPAD)") == "Gamepad"
     assert gamepad_short_label(None) is None
+
+
+def test_custom_key_bindings_and_inversion() -> None:
+    bindings = {
+        "pitch_up": ["i"],
+        "pitch_down": ["k"],
+        "roll_left": ["j"],
+        "roll_right": ["l"],
+        "yaw_left": ["u"],
+        "yaw_right": ["o"],
+        "throttle_up": ["p"],
+        "throttle_down": [";"],
+    }
+    assert axes_from_pressed_keys(["i", "l"], bindings) == {
+        "pitch": 1,
+        "roll": 1,
+        "yaw": 0,
+    }
+    # Keys outside the custom bindings no longer control the drone.
+    assert axes_from_pressed_keys(["w", "d"], bindings) == {
+        "pitch": 0,
+        "roll": 0,
+        "yaw": 0,
+    }
+    assert axes_from_pressed_keys(["i"], bindings, invert={"pitch": True})["pitch"] == -1
+    assert held_throttle_dir(["p"], bindings) == 1
+    assert held_throttle_dir(["p"], bindings, invert=True) == -1
+    assert held_throttle_dir([";"], bindings) == -1
+    # Case-insensitive single-character keys (normalized by the store).
+    assert axes_from_pressed_keys(["I"], bindings)["pitch"] == 1
+
+
+def test_touch_axes_deadzone_inversion_and_non_finite() -> None:
+    touch = {"left_x": 0.54, "left_y": 0.54, "right_x": -0.54, "right_y": 0.0}
+    assert touch_axes(touch) == pytest.approx(
+        {"yaw": 0.5, "throttle": 0.5, "roll": -0.5, "pitch": 0.0}
+    )
+    inverted = touch_axes(
+        touch, invert={"yaw": True, "throttle": True, "roll": True, "pitch": True}
+    )
+    assert inverted == pytest.approx(
+        {"yaw": -0.5, "throttle": -0.5, "roll": 0.5, "pitch": 0.0}
+    )
+    # Inside the deadzone maps to neutral; NaN/inf become neutral.
+    assert touch_axes({"left_x": 0.05, "right_y": float("nan")}) == {
+        "yaw": 0.0,
+        "throttle": 0.0,
+        "roll": 0.0,
+        "pitch": 0.0,
+    }
+    assert touch_axes({"left_y": float("inf")})["throttle"] == 0.0
+    # Works with attribute-based objects (Pydantic TouchState).
+    from kestrel_e88.web.schemas import TouchState
+
+    state = TouchState(active=True, left_x=0.54, left_y=-0.54, right_x=0.54, right_y=0.54)
+    assert touch_axes(state) == pytest.approx(
+        {"yaw": 0.5, "throttle": -0.5, "roll": 0.5, "pitch": 0.5}
+    )
+
+
+def test_deadzone_and_throttle_helpers_are_finite() -> None:
+    assert apply_stick_deadzone(float("nan")) == 0.0
+    assert apply_stick_deadzone(1.5) == 1.0
+    assert apply_stick_deadzone(-1.5) == -1.0
+    assert apply_stick_deadzone(0.08, 0.08) == 0.0
+    assert apply_stick_deadzone(0.5, 0.0) == 0.5
+    assert next_latched_throttle(0.5, 1, 0.25, 0.4) == pytest.approx(0.6)
+    assert next_latched_throttle(0.9, 1, 1.0, 0.4) == 1.0
+    assert next_latched_throttle(0.1, -1, 1.0, 0.4) == 0.0
+    # NaN current is treated as neutral before applying the ramp.
+    assert next_latched_throttle(float("nan"), 1, 0.1) == pytest.approx(0.04)
+    assert next_latched_throttle(float("nan"), 0, 0.1) == 0.0
+    assert next_latched_throttle(0.5, 1, float("nan")) == 0.5
+    assert next_latched_throttle(0.5, 1, float("inf")) == 0.5
+    assert next_latched_throttle(0.5, 1, -0.1) == 0.5
+
+
+def test_gamepad_axes_handle_non_finite_values_and_inversion() -> None:
+    pad = {"axes": [float("nan"), float("inf"), 1.5, -0.54]}
+    axes = gamepad_axes(pad)
+    assert axes == pytest.approx(
+        {"yaw": 0.0, "throttle": 0.0, "roll": 1.0, "pitch": 0.5}
+    )
+    inverted = gamepad_axes(
+        pad, invert={"yaw": True, "throttle": True, "roll": True, "pitch": True}
+    )
+    assert inverted == pytest.approx(
+        {"yaw": 0.0, "throttle": 0.0, "roll": -1.0, "pitch": -0.5}
+    )
+    assert gamepad_axes({"axes": ["bad", None]}) == {
+        "yaw": 0.0,
+        "throttle": 0.0,
+        "roll": 0.0,
+        "pitch": 0.0,
+    }
+    assert gamepad_button_value({"buttons": [{"value": float("nan")}]}, 0) == 0.0
+    assert gamepad_button_value({"buttons": [{"value": 2.5}]}, 0) == 1.0
+    assert gamepad_button_value({"buttons": [{"pressed": True, "value": 0.9}]}, 0) == 0.9
+    assert gamepad_button_value({"buttons": []}, 3) == 0.0

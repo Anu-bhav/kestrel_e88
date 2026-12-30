@@ -641,6 +641,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opencv-python-headless" },
+    { name = "python-dotenv" },
     { name = "simplejpeg" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -659,6 +660,7 @@ requires-dist = [
     { name = "nicegui", specifier = ">=4.2" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", specifier = ">=4.9" },
+    { name = "python-dotenv", specifier = ">=1.0" },
     { name = "simplejpeg", specifier = ">=1.10" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.29" },
 ]

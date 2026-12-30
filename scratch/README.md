@@ -37,7 +37,7 @@ If `node_modules` is ever missing: `cd scratch && npm install`.
 |--------------|-----------------|
 | `kestrel_ui_check.js`, `kestrel_e2e.js`, `dom_check.js`, `inspect_dom.js`, `layout_check.js`, `live_audit.js`, `live_check.js`, `fallback_check.js`, `redesign_audit.js`, `baseline_audit.js`, `standby_desktop.js`, `diag_live.js` | Isolated test server on `http://localhost:8001` |
 | `adaptive_audit.js`, `center_audit.js`, `measure_layout.js`, `desktop_actual.js`, `capture_readme*.js` | Live server on `http://127.0.0.1:8000` |
-| `ps4_e2e.js` | Legacy `e88pilot` dev server on `:5173` / `:8000` (old stack, reference only) |
+| `ps4_e2e.js` | Old `e88pilot` dev server on `:5173` / `:8000` (reference only) |
 
 Isolated server (WSL, repo root `/home/anon/kestrel_e88`):
 
@@ -73,7 +73,7 @@ same backend control state / input mode.
 | `measure_layout.js` | Status-bar / axis / readout bounding boxes and font sizes |
 | `baseline_audit.js`, `redesign_audit.js`, `layout_check.js`, `live_audit.js`, `dom_check.js`, `inspect_dom.js`, `diag_live.js`, `desktop_actual.js` | Earlier exploratory layout/DOM audits kept for reference |
 | `capture_readme.js`, `capture_readme_43.js`, `capture_readme_final.js` | Capture README screenshots from `:8000` (`capture_readme_final.js` → 1600×900 hero) |
-| `ps4_e2e.js` | Legacy `e88pilot` PS4 check (not used by `kestrel_e88`) |
+| `ps4_e2e.js` | Old `e88pilot` PS4 check (not used by `kestrel_e88`) |
 | `fake_e88_drone.py` | Minimal localhost E88 video sender for isolated testing |
 | `capture_live_frames.py` | Saves consecutive validated `/mjpeg` frames from a running server into `/tmp/kestrel_bench/live_raw/frame_*.jpg` (`base_url`, `out_dir`, `count`; pass `/tmp/kestrel_bench/live_now` for the current 90-frame reference set) |
 | `bench_live_clean.py` | **Primary live benchmark** — production `FrameEnhancer` (NLM + motion-adaptive temporal blend + thresholded edge sharpen) on all 90 frames of `live_now`, with old-Gaussian, spatial-only, NLM-h, CLAHE, sharpen-off, chroma-off, upscale and quality ablations plus component microbenchmarks; renders frames to `/tmp/kestrel_bench/clean/` |

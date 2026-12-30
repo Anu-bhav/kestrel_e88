@@ -25,6 +25,8 @@ def app_env(tmp_path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "CONTROL_RATE": "25.0",
         "PLUGINS_ENABLED": "false",
         "CAPTURES_DIR": str(tmp_path / "captures"),
+        "DIAGNOSTICS_DIR": str(tmp_path / "diagnostics"),
+        "INPUT_CONFIG_PATH": str(tmp_path / "input.json"),
         "LOG_LEVEL": "WARNING",
     }
     for key, value in env.items():

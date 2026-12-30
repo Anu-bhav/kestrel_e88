@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from kestrel_e88.models.cooingdv_rc import CooingdvRcModel
-from kestrel_e88.protocol.legacy_rc import LegacyRcProtocolAdapter
+from kestrel_e88.models.e88_rc import E88RcModel
+from kestrel_e88.protocol.e88_rc import E88RcProtocolAdapter
 
 
 def test_neutral_packet() -> None:
-    model = CooingdvRcModel()
-    adapter = LegacyRcProtocolAdapter("127.0.0.1", 9)
+    model = E88RcModel()
+    adapter = E88RcProtocolAdapter("127.0.0.1", 9)
+    adapter.set_armed(True)  # armed control frames (disarmed → idle snap)
     try:
         packet = adapter.build_control_packet(model)
         assert packet == bytes.fromhex("6680800080008099")
@@ -15,8 +16,9 @@ def test_neutral_packet() -> None:
 
 
 def test_axis_and_throttle_mapping() -> None:
-    model = CooingdvRcModel()
-    adapter = LegacyRcProtocolAdapter("127.0.0.1", 9)
+    model = E88RcModel()
+    adapter = E88RcProtocolAdapter("127.0.0.1", 9)
+    adapter.set_armed(True)  # armed control frames (disarmed → idle snap)
     try:
         model.roll = 200
         model.pitch = 50
@@ -32,8 +34,9 @@ def test_axis_and_throttle_mapping() -> None:
 
 
 def test_takeoff_pulse_duration() -> None:
-    model = CooingdvRcModel()
-    adapter = LegacyRcProtocolAdapter("127.0.0.1", 9)
+    model = E88RcModel()
+    adapter = E88RcProtocolAdapter("127.0.0.1", 9)
+    adapter.set_armed(True)  # armed control frames (disarmed → idle snap)
     try:
         model.takeoff()
         flags = [adapter.build_control_packet(model)[5] for _ in range(25)]
@@ -44,8 +47,9 @@ def test_takeoff_pulse_duration() -> None:
 
 
 def test_headless_flag_toggles() -> None:
-    model = CooingdvRcModel()
-    adapter = LegacyRcProtocolAdapter("127.0.0.1", 9)
+    model = E88RcModel()
+    adapter = E88RcProtocolAdapter("127.0.0.1", 9)
+    adapter.set_armed(True)  # armed control frames (disarmed → idle snap)
     try:
         model.toggle_headless()
         assert adapter.build_control_packet(model)[5] == 0x10
@@ -56,8 +60,9 @@ def test_headless_flag_toggles() -> None:
 
 
 def test_sanitizer_avoids_framing_bytes() -> None:
-    model = CooingdvRcModel()
-    adapter = LegacyRcProtocolAdapter("127.0.0.1", 9)
+    model = E88RcModel()
+    adapter = E88RcProtocolAdapter("127.0.0.1", 9)
+    adapter.set_armed(True)  # armed control frames (disarmed → idle snap)
     try:
         model.roll = 113.6
         packet = adapter.build_control_packet(model)

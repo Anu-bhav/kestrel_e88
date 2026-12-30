@@ -1,28 +1,56 @@
 from __future__ import annotations
 
-import os
+import asyncio
+import json
 import time
-from typing import Any
+import uuid
+from typing import Any, Literal
 
-from nicegui import ui
+from nicegui import background_tasks, ui
 
-from kestrel_e88.runtime import get_core
-from kestrel_e88.web.input import (
-    GAMEPAD_DISCONNECT_GRACE_MS,
-    THROTTLE_RATE,
-    axes_from_pressed_keys,
-    gamepad_axes,
-    gamepad_short_label,
-    held_throttle_dir,
-    next_gamepad_command,
-    next_latched_throttle,
-    pick_gamepad,
+from kestrel_e88.control.axes import clamp_axis
+from kestrel_e88.services.input_config import (
+    INPUT_ACTIONS,
+    InputConfig,
+    parse_input_config_json,
 )
+from kestrel_e88.services.video import frame_is_live
+from kestrel_e88.web.console_state import MODE_LABELS, ConsoleInput
 
-_ZERO_AXES: dict[str, float] = {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
 VIDEO_STALE_AFTER_S = 2.0
 RAW_FEED_URL = "/mjpeg"
 ENHANCED_FEED_URL = "/mjpeg/enhanced"
+KEY_OPTIONS = [
+    "w",
+    "a",
+    "s",
+    "d",
+    "q",
+    "e",
+    "r",
+    "f",
+    "i",
+    "j",
+    "k",
+    "l",
+    "u",
+    "o",
+    "p",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+]
+ACTION_LABELS = {
+    "pitch_up": "Pitch up",
+    "pitch_down": "Pitch down",
+    "roll_left": "Roll left",
+    "roll_right": "Roll right",
+    "yaw_left": "Yaw left",
+    "yaw_right": "Yaw right",
+    "throttle_up": "Throttle up",
+    "throttle_down": "Throttle down",
+}
 
 
 def _axes_text(axes: dict[str, float]) -> str:
@@ -41,10 +69,81 @@ def video_is_live(
     return latest_frame_ts > 0.0 and (now - latest_frame_ts) <= stale_after_s
 
 
+def touch_release_text(config: InputConfig) -> str:
+    """Human-readable description of the configured touch lift-off behaviour."""
+    if config.touch_release_mode == "hover":
+        return "Touch lift-off: Hover — centred sticks stay at hover (byte 128)"
+    return "Touch lift-off: Idle — sticks drop to latched idle (byte 0)"
+
+
+def plugin_status_text(status: dict[str, Any] | None) -> str:
+    """Format PluginManager.status() for the console's plugin line."""
+    if status is None:
+        return "Plugins disabled"
+    running = list(status.get("running") or [])
+    phases = status.get("phases") or {}
+    countdowns = status.get("countdown_s") or {}
+    if running:
+        parts: list[str] = []
+        for name in running:
+            if phases.get(name) == "countdown":
+                remaining = float(countdowns.get(name, 0.0))
+                parts.append(f"{name} starts in {remaining:.1f} s")
+            else:
+                parts.append(f"{name} running")
+        return "Plugins: " + "; ".join(parts)
+    last = status.get("last_abort")
+    if isinstance(last, dict) and last.get("plugin"):
+        return (
+            f"Plugins: idle (last abort: {last['plugin']} — {last.get('reason')})"
+        )
+    return "Plugins: idle"
+
+
+def enhanced_status_text(health: dict[str, Any]) -> str:
+    """Format VideoPipeline.health_snapshot() enhancer state for the console."""
+    enhancer = health.get("enhancer") or {}
+    enhanced = health.get("enhanced") or {}
+    state = str(enhancer.get("state", "disabled"))
+    if state == "disabled":
+        return "Enhanced stream: disabled (raw only)"
+    parts = [f"Enhanced stream: {state}"]
+    if state in {"fallback", "degraded"}:
+        reason = enhancer.get("last_failure_reason") or "unknown"
+        parts.append(f"reason {reason}")
+    if int(enhancer.get("timeout_total", 0) or 0) > 0:
+        parts.append(f"timeouts {enhancer['timeout_total']}")
+    if enhanced.get("stalled"):
+        parts.append("stalled")
+    if enhanced.get("fallback"):
+        parts.append("serving raw")
+    return " | ".join(parts)
+
+
+def recording_stop_message(
+    result: Any,
+) -> tuple[str, Literal["positive", "negative", "warning"]]:
+    """Return ``(message, notify_kind)`` for a RecordingResult (or None)."""
+    if result is None:
+        return "Not recording", "warning"
+    if getattr(result, "status", None) == "failed":
+        error = getattr(result, "error", None) or "unknown error"
+        return f"Recording failed: {error}", "negative"
+    fps_text = f"{result.fps:.1f} fps"
+    if not result.fps_measured:
+        fps_text += " (estimated)"
+    frames = "frame" if result.frames_written == 1 else "frames"
+    return (
+        f"Stopped recording: {result.filename} "
+        f"({result.frames_written} {frames}, {fps_text})",
+        "positive",
+    )
+
+
 def _axis_box_html(x: float, y: float) -> str:
     """One cross-hair box with a dot at (x, y), both clamped to -1..+1."""
-    x = max(-1.0, min(1.0, float(x)))
-    y = max(-1.0, min(1.0, float(y)))
+    x = clamp_axis(x)
+    y = clamp_axis(y)
     left = 50.0 + x * 40.0
     top = 50.0 - y * 40.0
     return (
@@ -81,12 +180,38 @@ def _action_button(
     return button.props("unelevated no-caps rounded")
 
 
-@ui.page("/", viewport="width=device-width, initial-scale=1, viewport-fit=cover")
-def index() -> None:
-    core = get_core()
+def _format_size(size_bytes: int) -> str:
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
+
+
+def register_ui(app: Any) -> None:
+    """Register the NiceGUI console page, reading core from app.state at request time."""
+
+    @ui.page("/", viewport="width=device-width, initial-scale=1, viewport-fit=cover")
+    def index() -> None:
+        core = getattr(app.state, "core", None)
+        if core is None:
+            ui.label("Kestrel E88 is starting…")
+            return
+        _render_console(core)
+
+
+def _render_console(core: Any) -> None:
+    client_id = uuid.uuid4().hex[:16]
+    source = f"ui:{client_id}"
+    initial_config: InputConfig = core.input_config.get()
+    config_json = json.dumps(initial_config.model_dump()).replace("</", "<\\/")
+    input_state = ConsoleInput(core.controller, source, initial_config)
+    input_state.sync_from_controller()
     ui.add_head_html(
         '<link rel="stylesheet" href="/static/app.css">'
         '<meta name="theme-color" content="#04070d">'
+        f"<script>window.e88ClientId={json.dumps(client_id)};"
+        f"window.e88InputConfig={config_json};</script>"
     )
     ui.add_body_html(
         '<script src="/static/input.js" defer></script>'
@@ -95,21 +220,23 @@ def index() -> None:
     ui.dark_mode(True)
 
     state: dict[str, Any] = {
-        "mode": "latched",
-        "axes": dict(_ZERO_AXES),
-        "throttle": 0.0,
-        "keys": [],
         "hidden": False,
-        "gamepad_connected": False,
-        "gamepad_label": None,
-        "last_gamepad_ts": 0.0,
-        "prev_buttons": [],
-        "pending_gamepad_auto": False,
         "video_live": False,
         "video_mode": "raw",
         "recording": False,
+        "last_poll_ts": time.monotonic(),
+        "input_config": initial_config,
+        "profile": initial_config.profile,
+        "armed": False,
+        "updating_ui": False,
+        "status_tick": 0,
+        "captures_cache": None,
+        "plugin_buttons": {},
+        "rendered_mode": input_state.mode,
     }
     shown: dict[str, Any] = {}
+    invert_switches: dict[str, Any] = {}
+    binding_selects: dict[str, Any] = {}
 
     def show_text(element: Any, text: str, key: str) -> None:
         if shown.get(key) != text:
@@ -121,20 +248,216 @@ def index() -> None:
             shown[key] = content
             element.set_content(content)
 
-    def set_mode(mode: str) -> None:
-        if mode not in {"latched", "abs"} or mode == state["mode"]:
+    def render_axes() -> None:
+        show_html(
+            axis_indicators,
+            _axis_pair_html(input_state.display_axes),
+            "axis_pair",
+        )
+        show_text(axes_label, _axes_text(input_state.display_axes), "axes")
+
+    def sync_mode_ui() -> None:
+        if input_state.mode == state["rendered_mode"]:
             return
-        if mode == "abs" and not state["gamepad_connected"]:
-            ui.notify(
-                "No gamepad detected — connect the PS4 controller and press a button on it",
-                type="warning",
+        state["rendered_mode"] = input_state.mode
+        state["updating_ui"] = True
+        try:
+            mode_toggle.value = input_state.mode
+        finally:
+            state["updating_ui"] = False
+        if input_state.mode == "touch":
+            console_root.classes(add="touch-mode")
+        else:
+            console_root.classes(remove="touch-mode")
+
+    def release_lease(*, keep_hover: bool = False) -> None:
+        input_state.release_lease(keep_hover=keep_hover)
+        render_axes()
+        sync_mode_ui()
+
+    def push_input_config_to_browser() -> None:
+        payload = json.dumps(state["input_config"].model_dump()).replace("</", "<\\/")
+        background_tasks.create(
+            ui.run_javascript(f"window.e88InputConfig = {payload};")
+        )
+
+    def refresh_input_controls() -> None:
+        """Mirror the saved input config into every tuning widget."""
+        cfg: InputConfig = state["input_config"]
+        state["updating_ui"] = True
+        try:
+            profile_toggle.value = cfg.profile
+            deadzone_label.set_text(f"Deadzone: {cfg.deadzone:.2f}")
+            deadzone_slider.value = cfg.deadzone
+            for axis, switch in invert_switches.items():
+                switch.value = bool(getattr(cfg, f"invert_{axis}"))
+            for axis, slider in trim_sliders.items():
+                slider.value = int(getattr(cfg, f"trim_{axis}"))
+            touch_release_toggle.value = cfg.touch_release_mode
+            for action, select in binding_selects.items():
+                keys = cfg.key_bindings.get(action) or ["w"]
+                current = keys[0]
+                select.set_options(
+                    sorted(set(KEY_OPTIONS) | {current}), value=current
+                )
+        finally:
+            state["updating_ui"] = False
+        show_text(touch_release_label, touch_release_text(cfg), "touch-release")
+
+    def apply_config_changes(changes: dict[str, Any]) -> None:
+        data = state["input_config"].model_dump()
+        data.update(changes)
+        try:
+            saved = core.update_input_config(data, source=source)
+        except Exception as exc:
+            ui.notify(f"Invalid input config: {exc}", type="negative")
+            refresh_input_controls()
+            return
+        state["input_config"] = saved
+        state["profile"] = saved.profile
+        input_state.set_config(saved)
+        refresh_input_controls()
+        push_input_config_to_browser()
+        update_status()
+
+    def set_profile(profile: str) -> None:
+        if state["updating_ui"]:
+            return
+        apply_config_changes({"profile": profile})
+
+    def set_deadzone(value: float) -> None:
+        if state["updating_ui"]:
+            return
+        apply_config_changes({"deadzone": round(float(value), 3)})
+
+    def set_invert(axis: str, value: bool) -> None:
+        if state["updating_ui"]:
+            return
+        apply_config_changes({f"invert_{axis}": bool(value)})
+
+    def set_touch_release_mode(mode: str) -> None:
+        if state["updating_ui"]:
+            return
+        apply_config_changes({"touch_release_mode": mode})
+
+    def set_trim(axis: str, value: float) -> None:
+        if state["updating_ui"]:
+            return
+        apply_config_changes({f"trim_{axis}": round(float(value))})
+
+    def set_key_binding(action: str, key: str) -> None:
+        if state["updating_ui"]:
+            return
+        bindings = {
+            name: list(keys)
+            for name, keys in state["input_config"].key_bindings.items()
+        }
+        bindings[action] = [key]
+        apply_config_changes({"key_bindings": bindings})
+
+    def reset_input_config() -> None:
+        try:
+            saved = core.reset_input_config(source=source)
+        except Exception as exc:
+            ui.notify(f"Reset failed: {exc}", type="negative")
+            return
+        state["input_config"] = saved
+        state["profile"] = saved.profile
+        input_state.set_config(saved)
+        refresh_input_controls()
+        push_input_config_to_browser()
+        ui.notify("Input tuning reset to defaults", type="positive")
+        update_status()
+
+    async def import_input_config(event: Any) -> None:
+        try:
+            payload = await event.file.read()
+            config = parse_input_config_json(payload)
+            saved = await asyncio.to_thread(core.update_input_config, config, source)
+        except Exception as exc:
+            ui.notify(f"Import failed: {exc}", type="negative")
+            return
+        state["input_config"] = saved
+        state["profile"] = saved.profile
+        input_state.set_config(saved)
+        refresh_input_controls()
+        push_input_config_to_browser()
+        ui.notify("Input tuning imported", type="positive")
+        update_status()
+
+    def send_command(command: str, *, notify_errors: bool = True) -> bool:
+        try:
+            accepted, notice = input_state.send_command(
+                command, notify_errors=notify_errors
             )
+        except Exception as exc:
+            if notify_errors:
+                ui.notify(f"Command failed: {exc}", type="negative")
+            input_state.sync_from_controller()
+            render_axes()
+            return False
+        if notice is not None and notify_errors:
+            ui.notify(notice.message, type=notice.kind)
+        render_axes()
+        sync_mode_ui()
+        if accepted:
+            update_status()
+        return accepted
+
+    def arm_drone() -> None:
+        armed, reasons = core.arm(source=source)
+        if not armed:
+            ui.notify("Cannot arm: " + "; ".join(reasons), type="warning")
+        else:
+            ui.notify("Armed", type="positive")
+        input_state.sync_from_controller()
+        render_axes()
+        update_status()
+
+    def disarm_drone() -> None:
+        core.disarm(source=source)
+        input_state.reset_local()
+        input_state.sync_from_controller()
+        render_axes()
+        ui.notify("Disarmed", type="positive")
+        update_status()
+
+    def take_control() -> None:
+        result = input_state.claim_control()
+        if result.accepted:
+            ui.notify("You now have control", type="positive")
+        else:
+            ui.notify(result.message or "Could not take control", type="warning")
+        render_axes()
+        sync_mode_ui()
+        update_status()
+
+    def release_control() -> None:
+        result = input_state.release_control()
+        if result.accepted:
+            ui.notify("Control released", type="positive")
+        else:
+            ui.notify(result.message or "You do not own control", type="warning")
+        render_axes()
+        sync_mode_ui()
+        update_status()
+
+    def set_mode(mode: str) -> None:
+        if state["updating_ui"]:
             return
-        state["mode"] = mode
-        core.controller.set_mode(mode)
-        state["axes"] = dict(_ZERO_AXES)
-        state["throttle"] = 0.0
-        show_html(axis_indicators, _axis_pair_html(state["axes"]), "axis_pair")
+        ok, notice = input_state.set_mode(mode)
+        if notice is not None:
+            ui.notify(notice.message, type=notice.kind)
+        if not ok:
+            # Snap the toggle back to the controller's actual mode.
+            state["updating_ui"] = True
+            try:
+                mode_toggle.value = input_state.mode
+            finally:
+                state["updating_ui"] = False
+        render_axes()
+        sync_mode_ui()
+        update_status()
 
     def set_video_mode(mode: str) -> None:
         """Switch the console between the enhanced and raw display streams."""
@@ -144,40 +467,105 @@ def index() -> None:
         url = ENHANCED_FEED_URL if mode == "enhanced" else RAW_FEED_URL
         video_feed.props(f'src="{url}"')
 
-    def take_photo() -> None:
+    async def reset_enhancement() -> None:
+        ok = await asyncio.to_thread(core.pipeline.reset_enhancement)
+        if ok:
+            ui.notify("Enhanced stream reset", type="positive")
+        else:
+            ui.notify("Enhancement is disabled", type="warning")
+        update_status()
+
+    def rotate_camera_feed() -> None:
+        """Stock-app `Bx` video-port command (flips the camera image)."""
+        try:
+            sent = core.receiver.send_camera_command("rotate")
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            sent = False
+            ui.notify(f"Rotate failed: {exc}", type="negative")
+        if sent:
+            ui.notify("Rotate command sent", type="positive")
+        else:
+            ui.notify("Video receiver is not running", type="warning")
+
+    async def take_photo() -> None:
         frame = core.pipeline.latest_frame
         if frame is None:
             ui.notify("No video frame yet", type="warning")
             return
-        os.makedirs(core.recorder.captures_dir, exist_ok=True)
-        filename = f"photo_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
-        with open(os.path.join(core.recorder.captures_dir, filename), "wb") as fh:
-            fh.write(frame)
+        if not frame_is_live(core.pipeline.latest_frame_ts, time.monotonic()):
+            ui.notify("Video stream is stale — photo not saved", type="warning")
+            return
+        filename = await asyncio.to_thread(core.capture.save_photo, frame)
         ui.notify(f"Saved {filename}", type="positive")
+        await refresh_captures()
 
-    def toggle_recording() -> None:
-        if core.recorder.is_recording():
-            path = core.recorder.stop()
-            ui.notify(f"Stopped recording: {path}", type="positive")
+    async def toggle_recording() -> None:
+        if core.capture.is_recording():
+            result = await asyncio.to_thread(core.capture.stop_recording)
+            message, kind = recording_stop_message(result)
+            ui.notify(message, type=kind)
         else:
-            filename = f"video_{time.strftime('%Y%m%d_%H%M%S')}.avi"
-            core.recorder.start(filename)
-            ui.notify("Recording started", type="positive")
+            try:
+                await asyncio.to_thread(core.capture.start_recording)
+            except RuntimeError as exc:
+                ui.notify(str(exc), type="warning")
+            else:
+                ui.notify("Recording started", type="positive")
+        update_status()
+        await refresh_captures()
 
-    def toggle_plugin(name: str) -> None:
+    async def delete_capture(name: str) -> None:
+        try:
+            deleted = await asyncio.to_thread(core.capture.delete, name)
+        except RuntimeError as exc:
+            ui.notify(str(exc), type="warning")
+            return
+        if deleted:
+            ui.notify(f"Deleted {name}", type="positive")
+        await refresh_captures()
+
+    async def refresh_captures() -> None:
+        captures = await asyncio.to_thread(core.capture.list_captures)
+        if captures == state["captures_cache"]:
+            return
+        state["captures_cache"] = captures
+        capture_list.clear()
+        with capture_list:
+            if not captures:
+                ui.label("No captures yet").classes("capture-empty")
+                return
+            for item in captures:
+                with ui.element("div").classes("capture-row"):
+                    with ui.element("div").classes("capture-meta"):
+                        ui.label(item["name"]).classes("capture-name")
+                        ui.label(_format_size(int(item["size_bytes"]))).classes(
+                            "capture-size"
+                        )
+                    with ui.element("div").classes("capture-actions"):
+                        ui.link("Download", item["url"]).classes("capture-download").props(
+                            "download"
+                        )
+                        ui.button(
+                            "Delete",
+                            on_click=lambda name=item["name"]: delete_capture(name),
+                            color=None,
+                        ).classes("capture-delete").props("flat dense no-caps")
+
+    async def toggle_plugin(name: str) -> None:
         if core.plugins is None:
             return
-        if name in core.plugins.running():
-            core.plugins.stop(name)
-        else:
-            core.plugins.start(name)
+        try:
+            if name in core.plugins.running():
+                await asyncio.to_thread(core.plugins.stop, name)
+            else:
+                await asyncio.to_thread(core.plugins.start, name)
+        except Exception as exc:
+            ui.notify(str(exc), type="warning")
+        input_state.sync_from_controller()
+        render_axes()
+        update_status()
 
-    def stop_plugins_on_input() -> None:
-        if core.plugins is not None and core.plugins.running():
-            for name in list(core.plugins.running()):
-                core.plugins.stop(name)
-
-    with ui.element("div").classes("console-root"):
+    with ui.element("div").classes("console-root") as console_root:
         with ui.element("div").classes("media-column") as media_column:
             # Simulated frame is shown until validated live frames arrive; the
             # live /mjpeg image then fades in on top and the placeholder hides.
@@ -194,12 +582,28 @@ def index() -> None:
                     ui.label("Kestrel E88").classes("brand")
                     status_mode_label = ui.label("").classes("status-pill mode-pill")
                 with ui.element("div").classes("status-right"):
+                    status_safety_label = ui.label("").classes(
+                        "status-pill safety-pill"
+                    )
                     status_link_label = ui.label("").classes("status-pill link-pill")
-                    status_gamepad_label = ui.label("").classes("status-pill gamepad-pill")
-            axis_indicators = ui.html(_axis_pair_html(state["axes"]), sanitize=False).classes(
-                "axis-overlay"
-            )
+                    status_gamepad_label = ui.label("").classes(
+                        "status-pill gamepad-pill"
+                    )
+            axis_indicators = ui.html(
+                _axis_pair_html(input_state.display_axes), sanitize=False
+            ).classes("axis-overlay")
             axes_label = ui.label("").classes("axes-readout")
+            ui.html(
+                '<div class="touch-pads" aria-hidden="true">'
+                '<div class="touch-pad" id="touch-left" data-pad="left">'
+                '<div class="touch-knob"></div>'
+                '<span class="touch-caption">Yaw / Throttle</span></div>'
+                '<div class="touch-pad" id="touch-right" data-pad="right">'
+                '<div class="touch-knob"></div>'
+                '<span class="touch-caption">Roll / Pitch</span></div>'
+                "</div>",
+                sanitize=False,
+            ).classes("touch-overlay")
 
         ui.element("div").classes("panel-backdrop").props('aria-hidden="true"')
 
@@ -214,39 +618,61 @@ def index() -> None:
                     ui.html("&times;", sanitize=False).classes("close-glyph")
 
             with ui.element("section").classes("panel-section"):
+                ui.label("Safety").classes("section-label")
+                safety_label = ui.label("Disarmed").classes("safety-state")
+                safety_preflight_label = ui.label("").classes("preflight-text")
+                with ui.element("div").classes("btn-grid safety-grid"):
+                    _action_button("Arm", arm_drone, "arm-btn")
+                    _action_button("Disarm", disarm_drone, "disarm-btn")
+
+            with ui.element("section").classes("panel-section"):
                 ui.label("Input").classes("section-label")
                 mode_toggle = (
                     ui.toggle(
-                        {"latched": "Keyboard", "abs": "Gamepad"},
-                        value="latched",
+                        {
+                            "latched": "Keyboard",
+                            "abs": "Gamepad",
+                            "touch": "Touch",
+                        },
+                        value=input_state.mode,
                         on_change=lambda e: set_mode(e.value),
                     )
                     .classes("segmented mode-toggle")
                     .props("toggle-color=transparent")
                 )
+                owner_label = ui.label("").classes("owner-line")
+                with ui.element("div").classes("btn-grid owner-grid"):
+                    _action_button("Take control", take_control, "take-control-btn")
+                    _action_button(
+                        "Release control", release_control, "release-control-btn"
+                    )
 
             with ui.element("section").classes("panel-section"):
                 ui.label("Flight").classes("section-label")
                 with ui.element("div").classes("btn-grid flight-grid"):
                     _action_button(
-                        "Takeoff", lambda: core.controller.command("takeoff"), "takeoff-btn"
+                        "Takeoff",
+                        lambda: send_command("takeoff"),
+                        "takeoff-btn",
                     )
-                    _action_button("Land", lambda: core.controller.command("land"), "land-btn")
-                    _action_button(
-                        "E-Stop", lambda: core.controller.command("estop"), "estop-btn"
-                    )
-                    _action_button(
-                        "Headless", lambda: core.controller.command("toggle_headless")
-                    )
-                    _action_button("Calibrate", lambda: core.controller.command("calibrate"))
+                    _action_button("Land", lambda: send_command("land"), "land-btn")
+                    _action_button("E-Stop", lambda: send_command("estop"), "estop-btn")
+                    _action_button("Headless", lambda: send_command("toggle_headless"))
+                    _action_button("Calibrate", lambda: send_command("calibrate"))
+                    if getattr(core.controller, "enable_flip", False):
+                        _action_button("Flip", lambda: send_command("flip"))
 
             with ui.element("section").classes("panel-section"):
                 ui.label("Flight profile").classes("section-label")
-                (
+                profile_toggle = (
                     ui.toggle(
-                        {"precise": "Precise", "normal": "Normal", "aggressive": "Aggressive"},
-                        value="precise",
-                        on_change=lambda e: core.model.set_profile(e.value),
+                        {
+                            "precise": "Precise",
+                            "normal": "Normal",
+                            "aggressive": "Aggressive",
+                        },
+                        value=initial_config.profile,
+                        on_change=lambda e: set_profile(e.value),
                     )
                     .classes("segmented profile-toggle")
                     .props("toggle-color=transparent")
@@ -263,22 +689,115 @@ def index() -> None:
                     .classes("segmented video-toggle")
                     .props("toggle-color=transparent")
                 )
+                enhanced_status_label = ui.label("").classes("diag-line enhanced-status")
+                _action_button(
+                    "Reset enhanced", reset_enhancement, "reset-enhanced-btn"
+                )
+                _action_button("Rotate feed", rotate_camera_feed, "rotate-feed-btn")
 
             with ui.element("section").classes("panel-section"):
                 ui.label("Capture").classes("section-label")
                 with ui.element("div").classes("btn-grid capture-grid"):
                     _action_button("Photo", take_photo)
                     record_button = _action_button("Record", toggle_recording, "record-btn")
+                capture_list = ui.column().classes("capture-list")
 
             if core.plugins is not None:
                 with ui.element("section").classes("panel-section"):
                     ui.label("Plugins").classes("section-label")
-                    with ui.element("div").classes("btn-grid"):
+                    plugin_status_label = ui.label("").classes("diag-line plugin-status")
+                    with ui.element("div").classes("btn-grid plugin-grid"):
                         for plugin_name in core.plugins.available():
-                            _action_button(
+                            state["plugin_buttons"][plugin_name] = _action_button(
                                 plugin_name,
                                 lambda name=plugin_name: toggle_plugin(name),
                             )
+
+            with ui.element("section").classes("panel-section"):
+                ui.label("Input tuning").classes("section-label")
+                deadzone_label = ui.label(
+                    f"Deadzone: {initial_config.deadzone:.2f}"
+                ).classes("tuning-label")
+                deadzone_slider = ui.slider(
+                    min=0.0,
+                    max=0.4,
+                    step=0.01,
+                    value=initial_config.deadzone,
+                    on_change=lambda e: set_deadzone(e.value),
+                ).classes("tuning-slider")
+                with ui.element("div").classes("switch-grid"):
+                    for axis, label in (
+                        ("throttle", "Invert throttle"),
+                        ("yaw", "Invert yaw"),
+                        ("pitch", "Invert pitch"),
+                        ("roll", "Invert roll"),
+                    ):
+                        invert_switches[axis] = ui.switch(
+                            label,
+                            value=bool(getattr(initial_config, f"invert_{axis}")),
+                            on_change=lambda e, axis=axis: set_invert(axis, e.value),
+                        ).classes("tuning-switch")
+                ui.label("Trims (stock finetune ±15)").classes("tuning-label")
+                trim_sliders: dict[str, Any] = {}
+                for axis, label in (
+                    ("yaw", "Yaw trim"),
+                    ("roll", "Roll trim"),
+                    ("pitch", "Pitch trim"),
+                ):
+                    with ui.element("div").classes("binding-row"):
+                        ui.label(label).classes("binding-label")
+                        trim_sliders[axis] = ui.slider(
+                            min=-15,
+                            max=15,
+                            step=1,
+                            value=int(getattr(initial_config, f"trim_{axis}")),
+                            on_change=lambda e, axis=axis: set_trim(axis, e.value),
+                        ).classes("tuning-slider trim-slider")
+                ui.label("Touch lift-off").classes("tuning-label")
+                touch_release_toggle = (
+                    ui.toggle(
+                        {"hover": "Hover", "idle": "Idle"},
+                        value=initial_config.touch_release_mode,
+                        on_change=lambda e: set_touch_release_mode(e.value),
+                    )
+                    .classes("segmented touch-release-toggle")
+                    .props("toggle-color=transparent")
+                )
+                touch_release_label = ui.label(
+                    touch_release_text(initial_config)
+                ).classes("tuning-label touch-release-label")
+                for action in INPUT_ACTIONS:
+                    current_keys = initial_config.key_bindings.get(action, ["w"])
+                    current = current_keys[0]
+                    options = sorted(set(KEY_OPTIONS) | {current})
+                    with ui.element("div").classes("binding-row"):
+                        ui.label(ACTION_LABELS.get(action, action)).classes("binding-label")
+                        binding_selects[action] = ui.select(
+                            options,
+                            value=current,
+                            on_change=lambda e, action=action: set_key_binding(action, e.value),
+                        ).classes("binding-select").props("dense options-dense")
+                with ui.element("div").classes("tuning-actions"):
+                    _action_button("Reset tuning", reset_input_config, "reset-input-btn")
+                    ui.link("Export JSON", "/input/config/export").classes(
+                        "tuning-export"
+                    ).props("download")
+                ui.upload(
+                    label="Import JSON",
+                    on_upload=import_input_config,
+                    auto_upload=True,
+                    max_file_size=64 * 1024,
+                ).classes("tuning-upload").props('accept=".json,application/json" flat dense')
+
+            with ui.element("section").classes("panel-section"):
+                ui.label("Diagnostics").classes("section-label")
+                diag_loop_label = ui.label("").classes("diag-line")
+                diag_video_label = ui.label("").classes("diag-line")
+                diag_enhance_label = ui.label("").classes("diag-line")
+                diag_events_label = ui.label("").classes("diag-line")
+                ui.link("Download diagnostics", "/diagnostics/export").classes(
+                    "diag-download"
+                ).props("download")
 
         with ui.element("button").classes("controls-handle").props(
             'type="button" id="controls-toggle" aria-controls="controls-panel" '
@@ -291,109 +810,75 @@ def index() -> None:
                 sanitize=False,
             ).classes("handle-content")
 
-    def handle_snapshot(snapshot: dict[str, Any]) -> None:
-        if not snapshot:
-            return
-        state["hidden"] = bool(snapshot.get("hidden"))
-        keys = list(snapshot.get("keys") or [])
-        state["keys"] = keys
-        gamepads = list(snapshot.get("gamepads") or [])
-        pad = pick_gamepad(gamepads)
+    def poll_input() -> None:
         now = time.monotonic()
-        was_connected = state["gamepad_connected"]
-        if pad is not None:
-            state["gamepad_connected"] = True
-            state["gamepad_label"] = gamepad_short_label(pad.get("id"))
-            state["last_gamepad_ts"] = now
-            if not was_connected:
-                state["pending_gamepad_auto"] = True
-        else:
-            state["gamepad_connected"] = False
-            state["gamepad_label"] = None
-            state["pending_gamepad_auto"] = False
-
-        if state["hidden"]:
-            core.controller.reset_controls()
-            state["axes"] = dict(_ZERO_AXES)
-            state["throttle"] = 0.0
+        latest = core.ui_input.latest(client_id, now)
+        if latest is None:
+            state["last_poll_ts"] = now
+            if input_state.release_on_no_snapshot():
+                render_axes()
+                sync_mode_ui()
             return
-
-        # Keep the backend control mode in sync with this page (a fresh page
-        # starts in Keyboard mode even if a previous client left abs active).
-        if core.controller.mode != state["mode"]:
-            core.controller.set_mode(state["mode"])
-
-        # Auto-select Gamepad input as soon as a controller appears (including
-        # on page load). A manual switch back to Keyboard sticks until the pad
-        # disconnects and reconnects.
-        if pad is not None and state["pending_gamepad_auto"]:
-            state["pending_gamepad_auto"] = False
-            if state["mode"] != "abs":
-                set_mode("abs")
-                ui.notify("Gamepad detected — switched to Gamepad input", type="positive")
-
-        if state["mode"] == "abs":
-            if pad is None:
-                state["axes"] = dict(_ZERO_AXES)
-                state["throttle"] = 0.0
-                core.controller.set_axes_from("ui", **state["axes"])
-                if now - state["last_gamepad_ts"] > GAMEPAD_DISCONNECT_GRACE_MS / 1000:
-                    set_mode("latched")
-                return
-            axes = gamepad_axes(pad)
-            state["axes"] = axes
-            command = next_gamepad_command(pad, state["prev_buttons"])
-            if command:
-                stop_plugins_on_input()
-                core.controller.command(command)
-            if any(abs(value) > 0.001 for value in axes.values()):
-                stop_plugins_on_input()
-            core.controller.set_axes_from("ui", **axes)
-            return
-
-        # Keyboard / latched mode
-        axes = axes_from_pressed_keys(keys)
-        direction = held_throttle_dir(keys)
-        if direction != 0:
-            state["throttle"] = next_latched_throttle(
-                state["throttle"], direction, 1 / 30, THROTTLE_RATE
-            )
-        axes["throttle"] = state["throttle"]
-        state["axes"] = axes
-        if any(axes.values()):
-            stop_plugins_on_input()
-        core.controller.set_axes_from("ui", **axes)
-
-    async def poll_input() -> None:
-        try:
-            snapshot = await ui.run_javascript(
-                "return window.e88Snapshot ? window.e88Snapshot() : null"
-            )
-        except Exception:
-            return
-        if isinstance(snapshot, dict):
-            handle_snapshot(snapshot)
-            show_html(axis_indicators, _axis_pair_html(state["axes"]), "axis_pair")
-            show_text(axes_label, _axes_text(state["axes"]), "axes")
+        snapshot, _age = latest
+        outcome = input_state.poll(
+            snapshot, now=now, last_poll_ts=state["last_poll_ts"]
+        )
+        state["last_poll_ts"] = now
+        for notice in outcome.notices:
+            ui.notify(notice.message, type=notice.kind)
+        render_axes()
+        sync_mode_ui()
 
     def update_status() -> None:
-        show_text(status_mode_label, f"Mode: {state['mode']}", "mode")
+        input_state.sync_from_controller()
+        sync_mode_ui()
+        render_axes()
+        armed = input_state.armed
+        state["armed"] = armed
+        mode_label = MODE_LABELS.get(input_state.mode, input_state.mode)
+        profile_label = str(state["profile"]).title()
+        show_text(
+            status_mode_label,
+            f"{mode_label} · {profile_label} · {'ARMED' if armed else 'DISARMED'}",
+            "mode",
+        )
         adapter = core.receiver.protocol
-        fps = adapter.get_stats().get("fps", 0.0) if adapter is not None else 0.0
+        link = adapter.get_stats() if adapter is not None else {}
+        fps = link.get("fps", 0.0)
         show_text(
             status_link_label,
             f"Receiver: {'up' if core.receiver.is_running() else 'down'}"
             f" | Video: {fps} fps",
             "link",
         )
-        if state["gamepad_connected"]:
+        if input_state.gamepad_connected:
             show_text(
                 status_gamepad_label,
-                f"Gamepad: {state['gamepad_label']} connected",
+                f"Gamepad: {input_state.gamepad_label} connected",
                 "gamepad",
             )
         else:
             show_text(status_gamepad_label, "Gamepad: not detected", "gamepad")
+        show_text(owner_label, input_state.ownership_text(), "owner")
+
+        preflight = core.preflight()
+        show_text(
+            safety_label,
+            "Armed" if armed else "Disarmed",
+            "safety",
+        )
+        if armed:
+            safety_text = "Motors enabled — keep clear"
+        elif preflight["ready"]:
+            safety_text = "Preflight passed — ready to arm"
+        else:
+            safety_text = "Preflight: " + "; ".join(preflight["reasons"])
+        show_text(safety_preflight_label, safety_text, "preflight")
+        show_text(
+            status_safety_label,
+            "ARMED" if armed else "DISARMED",
+            "safety-pill",
+        )
 
         live = video_is_live(core.pipeline.latest_frame_ts, time.monotonic())
         if live != state["video_live"]:
@@ -403,7 +888,7 @@ def index() -> None:
             else:
                 media_column.classes(remove="video-live")
 
-        recording = core.recorder.is_recording()
+        recording = core.capture.is_recording()
         show_text(record_button, "Stop" if recording else "Record", "record")
         if recording != state["recording"]:
             state["recording"] = recording
@@ -412,8 +897,75 @@ def index() -> None:
             else:
                 record_button.classes(remove="recording")
 
-        if mode_toggle.value != state["mode"]:
-            mode_toggle.value = state["mode"]
+        running_plugins = set(core.plugins.running()) if core.plugins is not None else set()
+        for plugin_name, button in state["plugin_buttons"].items():
+            show_text(
+                button,
+                f"Stop {plugin_name}" if plugin_name in running_plugins else plugin_name,
+                f"plugin-{plugin_name}",
+            )
+        if core.plugins is not None:
+            show_text(
+                plugin_status_label,
+                plugin_status_text(core.plugins.status()),
+                "plugin-status",
+            )
+
+        health = core.pipeline.health_snapshot()
+        show_text(
+            enhanced_status_label,
+            enhanced_status_text(health),
+            "enhanced-status",
+        )
+
+        state["status_tick"] += 1
+        if state["status_tick"] % 5 == 0:
+            metrics = core.controller.metrics()
+            enhancement = core.pipeline.enhancement_stats()
+            diagnostics = core.diagnostics.snapshot(limit=0)
+            raw_health = health["raw"]
+            enh_health = health["enhanced"]
+            enhancer = health["enhancer"]
+            show_text(
+                diag_loop_label,
+                f"Loop: {metrics['loop_hz']} Hz | jitter {metrics['jitter_ms']} ms"
+                f" | packets {metrics['packets_sent']} | errors {metrics['packet_send_errors']}",
+                "diag-loop",
+            )
+            show_text(
+                diag_video_label,
+                f"Video: {fps} fps | dropped {link.get('drop_pct_recent', 0.0)}%"
+                f" | cam {link.get('camera_type_name', 'unknown')}"
+                f" | clients {health['total_clients']}"
+                f" (raw {raw_health['clients']}, enhanced {enh_health['clients']})"
+                f" | stalled {raw_health['stalled']}",
+                "diag-video",
+            )
+            stages = enhancement.get("stages_ms") or {}
+            stage_text = (
+                f" | stages D{stages.get('decode', 0)}/N{stages.get('denoise', 0)}"
+                f"/S{stages.get('sharpen', 0)}/C{stages.get('color', 0)}"
+                f"/E{stages.get('encode', 0)} ms"
+                if stages
+                else ""
+            )
+            show_text(
+                diag_enhance_label,
+                f"Enhance: {enhancer['state']}"
+                f" | {enhancer.get('processing_ms', 0)} ms"
+                f" | p95 {enhancer.get('p95_ms', 0)} ms"
+                f" | timeouts {enhancer.get('timeout_total', 0)}"
+                f" | fallback {enhancer.get('fallback', False)}{stage_text}",
+                "diag-enhance",
+            )
+            show_text(
+                diag_events_label,
+                f"Events: {diagnostics['events_total']} total"
+                f" | {diagnostics['events_dropped']} dropped"
+                f" | {diagnostics['log_size_bytes']} bytes",
+                "diag-events",
+            )
 
     ui.timer(1 / 30, poll_input)
     ui.timer(0.2, update_status)
+    ui.timer(2.0, refresh_captures)

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from typing import Any
+
+from kestrel_e88.control.axes import clamp_axis
+from kestrel_e88.services.input_config import ACTION_KEYS, normalize_key_name
 
 GAMEPAD_STICK_DEADZONE = 0.08
 GAMEPAD_BUTTON_THRESHOLD = 0.5
@@ -9,20 +13,15 @@ GAMEPAD_DISCONNECT_GRACE_MS = 500
 THROTTLE_RATE = 0.4
 TAKEOFF_THROTTLE = 0.5
 
-KEY_AXIS_MAP: dict[str, tuple[str, int]] = {
-    "w": ("pitch", 1),
-    "ArrowUp": ("pitch", 1),
-    "s": ("pitch", -1),
-    "ArrowDown": ("pitch", -1),
-    "a": ("roll", -1),
-    "ArrowLeft": ("roll", -1),
-    "d": ("roll", 1),
-    "ArrowRight": ("roll", 1),
-    "q": ("yaw", -1),
-    "e": ("yaw", 1),
+_ACTION_AXIS: dict[str, tuple[str, int]] = {
+    "pitch_up": ("pitch", 1),
+    "pitch_down": ("pitch", -1),
+    "roll_left": ("roll", -1),
+    "roll_right": ("roll", 1),
+    "yaw_left": ("yaw", -1),
+    "yaw_right": ("yaw", 1),
 }
-
-THROTTLE_KEY_DIR: dict[str, int] = {"r": 1, "f": -1}
+_ACTION_THROTTLE: dict[str, int] = {"throttle_up": 1, "throttle_down": -1}
 
 PS4_BUTTONS: dict[str, int] = {
     "cross": 0,
@@ -55,30 +54,61 @@ PS4_COMMAND_BUTTONS: tuple[tuple[int, str], ...] = (
 
 
 def normalize_key(key: str) -> str:
-    return key.lower() if len(key) == 1 else key
+    return normalize_key_name(key)
 
 
-def is_throttle_key(key: str) -> bool:
-    return normalize_key(key) in THROTTLE_KEY_DIR
+def _bindings_or_default(
+    key_bindings: Mapping[str, Iterable[str]] | None,
+) -> dict[str, list[str]]:
+    if key_bindings is None:
+        return {action: [normalize_key(k) for k in keys] for action, keys in ACTION_KEYS.items()}
+    return {
+        action: [normalize_key(str(k)) for k in keys]
+        for action, keys in key_bindings.items()
+    }
 
 
-def throttle_key_dir(key: str) -> int:
-    return THROTTLE_KEY_DIR.get(normalize_key(key), 0)
+def _action_for_key(key: str, bindings: Mapping[str, list[str]]) -> str | None:
+    normalized = normalize_key(key)
+    for action, keys in bindings.items():
+        if normalized in keys:
+            return action
+    return None
 
 
-def held_throttle_dir(keys: Iterable[str]) -> int:
+def held_throttle_dir(
+    keys: Iterable[str],
+    key_bindings: Mapping[str, Iterable[str]] | None = None,
+    *,
+    invert: bool = False,
+) -> int:
+    bindings = _bindings_or_default(key_bindings)
     direction = 0
     for key in keys:
-        direction = throttle_key_dir(key) or direction
+        action = _action_for_key(key, bindings)
+        if action in _ACTION_THROTTLE:
+            direction = _ACTION_THROTTLE[action] or direction
+    if invert:
+        direction = -direction
     return direction
 
 
-def axes_from_pressed_keys(keys: Iterable[str]) -> dict[str, float]:
+def axes_from_pressed_keys(
+    keys: Iterable[str],
+    key_bindings: Mapping[str, Iterable[str]] | None = None,
+    *,
+    invert: Mapping[str, bool] | None = None,
+) -> dict[str, float]:
+    bindings = _bindings_or_default(key_bindings)
     axes: dict[str, float] = {"pitch": 0.0, "roll": 0.0, "yaw": 0.0}
     for key in keys:
-        mapping = KEY_AXIS_MAP.get(normalize_key(key))
-        if mapping is not None:
-            axes[mapping[0]] = float(mapping[1])
+        action = _action_for_key(key, bindings)
+        if action in _ACTION_AXIS:
+            axis, sign = _ACTION_AXIS[action]
+            value = float(sign)
+            if invert and invert.get(axis):
+                value = -value
+            axes[axis] = value
     return axes
 
 
@@ -88,22 +118,13 @@ def next_latched_throttle(
     dt: float,
     rate: float = THROTTLE_RATE,
 ) -> float:
-    clamped = max(0.0, min(1.0, current))
-    if direction == 0:
+    clamped = max(0.0, min(1.0, clamp_axis(current)))
+    if direction == 0 or not math.isfinite(dt) or dt <= 0 or not math.isfinite(rate):
         return clamped
-    return max(0.0, min(1.0, clamped + direction * rate * dt))
-
-
-def send_mode_for(mode: str, throttle_mode: str) -> str:
-    if mode == "inc" and throttle_mode == "latched":
-        return "latched"
-    return mode
-
-
-def clamp_axis(value: float) -> float:
-    if value != value or value in (float("inf"), float("-inf")):
-        return 0.0
-    return max(-1.0, min(1.0, value))
+    delta = float(direction) * float(rate) * float(dt)
+    if not math.isfinite(delta):
+        return clamped
+    return max(0.0, min(1.0, clamped + delta))
 
 
 def apply_stick_deadzone(value: float, deadzone: float = GAMEPAD_STICK_DEADZONE) -> float:
@@ -116,6 +137,12 @@ def apply_stick_deadzone(value: float, deadzone: float = GAMEPAD_STICK_DEADZONE)
     return (1 if value >= 0 else -1) * scaled
 
 
+def _inverted(value: float, axis: str, invert: Mapping[str, bool] | None) -> float:
+    if invert and invert.get(axis):
+        return -value
+    return value
+
+
 def gamepad_button_value(gamepad: Mapping[str, Any], index: int) -> float:
     buttons = gamepad.get("buttons") or []
     if index >= len(buttons):
@@ -124,29 +151,64 @@ def gamepad_button_value(gamepad: Mapping[str, Any], index: int) -> float:
     if isinstance(entry, Mapping):
         value = entry.get("value")
         if isinstance(value, (int, float)):
-            return max(0.0, min(1.0, float(value)))
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                return 0.0
+            return max(0.0, min(1.0, numeric))
         return 1.0 if entry.get("pressed") else 0.0
     if isinstance(entry, (int, float)):
-        return max(0.0, min(1.0, float(entry)))
+        numeric = float(entry)
+        if not math.isfinite(numeric):
+            return 0.0
+        return max(0.0, min(1.0, numeric))
     return 0.0
 
 
-def gamepad_axes(gamepad: Mapping[str, Any]) -> dict[str, float]:
+def gamepad_axes(
+    gamepad: Mapping[str, Any],
+    deadzone: float = GAMEPAD_STICK_DEADZONE,
+    *,
+    invert: Mapping[str, bool] | None = None,
+) -> dict[str, float]:
     axes = gamepad.get("axes") or []
 
     def axis_at(index: int) -> float:
         if index < len(axes):
             try:
-                return float(axes[index])
+                return clamp_axis(float(axes[index]))
             except (TypeError, ValueError):
                 return 0.0
         return 0.0
 
     return {
-        "yaw": apply_stick_deadzone(axis_at(0)),
-        "throttle": apply_stick_deadzone(-axis_at(1)),
-        "roll": apply_stick_deadzone(axis_at(2)),
-        "pitch": apply_stick_deadzone(-axis_at(3)),
+        "yaw": _inverted(apply_stick_deadzone(axis_at(0), deadzone), "yaw", invert),
+        "throttle": _inverted(
+            apply_stick_deadzone(-axis_at(1), deadzone), "throttle", invert
+        ),
+        "roll": _inverted(apply_stick_deadzone(axis_at(2), deadzone), "roll", invert),
+        "pitch": _inverted(apply_stick_deadzone(-axis_at(3), deadzone), "pitch", invert),
+    }
+
+
+def touch_axes(
+    touch: Mapping[str, Any] | Any,
+    deadzone: float = GAMEPAD_STICK_DEADZONE,
+    *,
+    invert: Mapping[str, bool] | None = None,
+) -> dict[str, float]:
+    """Map two virtual pads to yaw/throttle (left) and roll/pitch (right)."""
+
+    def field(name: str) -> float:
+        raw = touch.get(name, 0.0) if isinstance(touch, Mapping) else getattr(touch, name, 0.0)
+        return clamp_axis(raw)
+
+    return {
+        "yaw": _inverted(apply_stick_deadzone(field("left_x"), deadzone), "yaw", invert),
+        "throttle": _inverted(
+            apply_stick_deadzone(field("left_y"), deadzone), "throttle", invert
+        ),
+        "roll": _inverted(apply_stick_deadzone(field("right_x"), deadzone), "roll", invert),
+        "pitch": _inverted(apply_stick_deadzone(field("right_y"), deadzone), "pitch", invert),
     }
 
 
@@ -170,7 +232,10 @@ def is_playstation_gamepad(gamepad_id: str | None) -> bool:
     if not gamepad_id:
         return False
     lowered = gamepad_id.lower()
-    return any(token in lowered for token in ("054c", "dualshock", "dualsense", "playstation", "sony"))
+    return any(
+        token in lowered
+        for token in ("054c", "dualshock", "dualsense", "playstation", "sony")
+    )
 
 
 def pick_gamepad(gamepads: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:

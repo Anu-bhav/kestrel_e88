@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "kestrel_e88"
 version = "0.1.0"
-description = "Python-only control stack for the legacy E88 WiFi_CAM drone"
+description = "Python-only control stack for the E88 WiFi_CAM drone"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,7 +15,11 @@ dependencies = [
     "simplejpeg>=1.10",
     "opencv-python-headless>=4.9",
     "numpy>=1.26",
+    "python-dotenv>=1.0",
 ]
+
+[project.scripts]
+kestrel-e88 = "kestrel_e88.__main__:main"
 
 [dependency-groups]
 dev = ["pytest>=8.0", "httpx>=0.27", "ruff>=0.5", "ty>=0.1"]

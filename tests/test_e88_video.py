@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from kestrel_e88.protocol.legacy_video import LegacyJpegVideoProtocolAdapter
+from kestrel_e88.protocol.e88_video import E88VideoProtocolAdapter
 
 
 def _jpeg_bytes() -> bytes:
@@ -13,7 +13,7 @@ def _jpeg_bytes() -> bytes:
     return buf.tobytes()
 
 
-def _feed_frame(adapter: LegacyJpegVideoProtocolAdapter, seq: int, data: bytes, chunk_size: int = 64):
+def _feed_frame(adapter: E88VideoProtocolAdapter, seq: int, data: bytes, chunk_size: int = 64):
     chunks = [data[i : i + chunk_size] for i in range(0, len(data), chunk_size)]
     frame = None
     for index, chunk in enumerate(chunks):
@@ -24,7 +24,7 @@ def _feed_frame(adapter: LegacyJpegVideoProtocolAdapter, seq: int, data: bytes, 
 
 def test_reassembles_complete_frame() -> None:
     jpeg = _jpeg_bytes()
-    adapter = LegacyJpegVideoProtocolAdapter("127.0.0.1", 9, 9)
+    adapter = E88VideoProtocolAdapter("127.0.0.1", 9, 9)
     frame = _feed_frame(adapter, 7, jpeg)
     assert frame is not None
     assert frame.data == jpeg
@@ -33,7 +33,7 @@ def test_reassembles_complete_frame() -> None:
 
 def test_resync_after_partial_frame() -> None:
     jpeg = _jpeg_bytes()
-    adapter = LegacyJpegVideoProtocolAdapter("127.0.0.1", 9, 9)
+    adapter = E88VideoProtocolAdapter("127.0.0.1", 9, 9)
     assert _feed_frame(adapter, 8, jpeg[: len(jpeg) // 2]) is None
     frame = _feed_frame(adapter, 9, jpeg)
     assert frame is not None
@@ -42,19 +42,19 @@ def test_resync_after_partial_frame() -> None:
 
 def test_corrupt_frame_is_dropped() -> None:
     jpeg = _jpeg_bytes()
-    adapter = LegacyJpegVideoProtocolAdapter("127.0.0.1", 9, 9)
+    adapter = E88VideoProtocolAdapter("127.0.0.1", 9, 9)
     corrupt = jpeg[:100] + b"\x00" * 200 + jpeg[300:]
     assert _feed_frame(adapter, 10, corrupt) is None
     assert adapter._frames_dropped == 1
 
 
 def test_only_one_receiver_is_allowed() -> None:
-    first = LegacyJpegVideoProtocolAdapter("127.0.0.1", 9, 9)
-    second = LegacyJpegVideoProtocolAdapter("127.0.0.1", 9, 9)
+    first = E88VideoProtocolAdapter("127.0.0.1", 9, 9)
+    second = E88VideoProtocolAdapter("127.0.0.1", 9, 9)
     first.start()
     try:
         with pytest.raises(RuntimeError, match="Bv"):
             second.start()
     finally:
         first.stop()
-    assert LegacyJpegVideoProtocolAdapter.active_instance() is None
+    assert E88VideoProtocolAdapter.active_instance() is None
