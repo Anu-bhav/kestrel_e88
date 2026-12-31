@@ -3,6 +3,8 @@ from __future__ import annotations
 import pytest
 
 from kestrel_e88.web.input import (
+    PS4_BUTTONS,
+    PS4_COMMAND_BUTTONS,
     apply_stick_deadzone,
     axes_from_pressed_keys,
     gamepad_axes,
@@ -50,6 +52,19 @@ def test_gamepad_command_priority_and_edges() -> None:
     prev: list[bool] = []
     assert next_gamepad_command(pad, prev) == "estop"
     assert next_gamepad_command(pad, prev) is None
+
+
+def test_r1_arms_and_headless_has_no_pad_button() -> None:
+    pad = {
+        "buttons": [{"pressed": False, "value": 0} for _ in range(18)],
+    }
+    pad["buttons"][5] = {"pressed": True, "value": 1}  # R1
+    prev: list[bool] = []
+    assert next_gamepad_command(pad, prev) == "arm"
+    # Held R1 is edge-triggered, not repeated.
+    assert next_gamepad_command(pad, prev) is None
+    assert "toggle_headless" not in {command for _index, command in PS4_COMMAND_BUTTONS}
+    assert dict(PS4_COMMAND_BUTTONS)[PS4_BUTTONS["r1"]] == "arm"
 
 
 def test_prefers_playstation_gamepad() -> None:

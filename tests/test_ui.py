@@ -163,6 +163,10 @@ def test_touch_pads_markup_and_css_are_wired() -> None:
     for marker in (
         "def arm_drone",
         "def disarm_drone",
+        'send_command("arm")',
+        "arm=core.arm",
+        "set_stick_sensitivity",
+        "Stick sensitivity",
         "core.capture.save_photo",
         "core.capture.start_recording",
         "core.capture.delete",

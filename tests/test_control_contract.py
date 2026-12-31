@@ -38,14 +38,18 @@ def _protocol() -> E88RcProtocolAdapter:
 @pytest.mark.parametrize(
     ("throttle", "expected_raw", "expected_byte"),
     [
-        (0.0, 164, 128),  # DirectStrategy hover: centred stick → byte 128
-        (0.5, 182, 191),
-        (1.0, 200, 255),
-        (-1.0, 128, 0),
+        (0.0, 164.0, 128),  # DirectStrategy hover: centred stick → byte 128
+        # Precise stick_expo 0.70: 0.5^1.7 ≈ 0.3078 → (1 + 0.3078) / 2 = 0.6539
+        # → raw 128 + 0.6539 * 72 = 175.08 → throttle byte round(0.6539 * 255)
+        # = 167 (gentler near hover, while full deflection still reaches 255
+        # and idle reaches 0).
+        (0.5, 175.0803, 167),
+        (1.0, 200.0, 255),
+        (-1.0, 128.0, 0),
     ],
 )
 def test_direct_strategy_wire_bytes_golden(
-    throttle: float, expected_raw: int, expected_byte: int
+    throttle: float, expected_raw: float, expected_byte: int
 ) -> None:
     protocol = _protocol()
     try:

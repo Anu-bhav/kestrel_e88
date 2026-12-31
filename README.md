@@ -51,7 +51,10 @@ sharpening and chroma cleanup without dropping the native ~22 fps cadence.
   PS4 pads are auto-detected and mapped with a tension-free `0.08` deadzone,
   and phones get two on-screen virtual sticks (left: yaw/throttle,
   right: roll/pitch) with a configurable lift-off behaviour (hold **hover** or
-  drop to **idle**).
+  drop to **idle**). Absolute sticks (gamepad, touch and `/ws` abs input) use
+  a dedicated per-profile expo curve and cyclic/yaw gain cap plus a persisted
+  **Stick sensitivity** slider so small stick movements stay gentle; **R1**
+  arms the drone through the safety preflight.
 - **Pilot ownership & command policy** — one active pilot lease at a time,
   visible in the drawer with **Take control** / **Release control**.
   Flight-affecting commands (`takeoff`, `calibrate`, headless, profile) are
@@ -65,10 +68,11 @@ sharpening and chroma cleanup without dropping the native ~22 fps cadence.
   (axes, armed, mode, ownership) via a pure, unit-tested input state machine
   and resets its local throttle/keys on every disarmed transition or rejected
   push, so stale input is never re-sent after a disarm/re-arm.
-- **Input tuning that persists** — deadzone, per-axis inversion, flight
-  profile, key bindings and touch lift-off mode are validated, applied
-  server-side and saved to `data/input.json` (configurable via
-  `INPUT_CONFIG_PATH`), with conflict detection plus reset / export / import.
+- **Input tuning that persists** — deadzone, stick sensitivity, per-axis
+  inversion, flight profile, key bindings and touch lift-off mode are
+  validated, applied server-side and saved to `data/input.json` (configurable
+  via `INPUT_CONFIG_PATH`), with conflict detection plus reset / export /
+  import.
 - **Safety first** — 25 Hz control loop, per-source leases with watchdog
   failsafes, latched-throttle resets, plugin preflight/countdown/abort
   envelope, corrupt-frame rejection and protocol framing protection.
@@ -191,7 +195,7 @@ flowchart LR
 | `FrameEnhancer` / `PerformanceMonitor` | `kestrel_e88/services/enhance.py` | JPEG → JPEG enhancement chain, per-stage timings and rolling processing-time / FPS statistics |
 | `CaptureService` | `kestrel_e88/services/capture.py` | Atomic photos, worker-thread AVI recorder with **session state machine** (`recording → completed/failed`, honest `RecordingResult`), capture list/resolve/delete |
 | `DiagnosticsRecorder` | `kestrel_e88/services/diagnostics.py` | Queue + writer thread, JSONL event log with size rotation, ring buffer, export |
-| `InputConfigStore` | `kestrel_e88/services/input_config.py` | Validated, atomically persisted input tuning (deadzone, invert, profile, bindings, **touch release mode**) with duplicate-binding conflict detection |
+| `InputConfigStore` | `kestrel_e88/services/input_config.py` | Validated, atomically persisted input tuning (deadzone, stick sensitivity, invert, profile, bindings, **touch release mode**) with duplicate-binding conflict detection |
 | `PluginManager` | `kestrel_e88/services/plugins.py` | Single active plugin, latest-only frames, lifecycle cleanup, **preflight gate + start countdown + auto-abort** (stale video, disarm, owner change), phase/countdown/last-abort status |
 | `Settings` / `EnhancementSettings` / `PluginSettings` | `kestrel_e88/config.py` | Environment / `.env` configuration (`.env` + real env precedence, strict finite parsing) |
 | Console state machine | `kestrel_e88/web/console_state.py` | Pure, NiceGUI-free `ConsoleInput`: snapshots → controller writes, disarmed/rejected resets, mode switches, touch lift-off, gamepad auto-select; fully unit-tested |
@@ -342,10 +346,14 @@ Standard Gamepad mapping, Mode-2 layout:
 | Right stick X | Roll (right = +) |
 | Right stick Y | Pitch (up = forward) |
 
-All four axes are analog and proportional (0.08 deadzone, rescaled). Gamepad
-throttle stays linear. Buttons are edge-triggered, at most one command per
+All four axes are analog, with a `0.08` deadzone (rescaled) followed by the
+active flight profile's **Stick expo** curve around centre, and cyclic/yaw
+sticks are capped by its **Stick scale** multiplied by the persisted **Stick
+sensitivity** (default `1.00`, tunable down to `0.30`). Throttle keeps its
+full range (centre = hover, full up/down = max/idle) while still getting the
+expo curve near hover. Buttons are edge-triggered, at most one command per
 poll, in priority order
-○ E-STOP > <span style="font-size:1.3em;line-height:1;vertical-align:-0.06em">□</span> Land > △ Takeoff > L1 Calibrate > R1 Headless:
+○ E-STOP > <span style="font-size:1.3em;line-height:1;vertical-align:-0.06em">□</span> Land > △ Takeoff > L1 Calibrate > R1 Arm:
 
 | Button | Command |
 |--------|---------|
@@ -353,16 +361,19 @@ poll, in priority order
 | <span style="font-size:1.3em;line-height:1;vertical-align:-0.06em">□</span> Square | Land |
 | △ Triangle | Takeoff |
 | L1 | Calibrate gyro |
-| R1 | Toggle headless |
+| R1 | Arm (preflight-gated, works while disarmed; no-op when already armed) |
 
 `Cross`, `Options`, `PS`, `Share`, `L2`, `R2` and the d-pad are intentionally
-unbound.
+unbound. Headless mode is still available from the drawer's **Headless**
+button, `/ws` commands (`{"type": "toggle_headless"}`) and
+`FlightController.try_command("toggle_headless")`.
 
-The controller is **auto-detected**: press any button with the page focused
-and the console switches to Gamepad mode automatically. Selecting Keyboard
-manually sticks until the pad disconnects and reconnects. If the pad
-disconnects or the window loses focus while in Gamepad mode, the UI falls back
-to Keyboard mode after 500 ms and zeroes the throttle.
+The controller is **auto-detected**: when a pad connects the console switches
+to Gamepad mode automatically — even while disarmed, so **R1** can arm it.
+Selecting Keyboard manually sticks until the pad disconnects and reconnects;
+pad buttons are only active in Gamepad mode. If the pad disconnects or the
+window loses focus while in Gamepad mode, the UI falls back to Keyboard mode
+after 500 ms and zeroes the throttle.
 
 ### Touch — `Touch` mode
 
@@ -379,8 +390,9 @@ NiceGUI mounts the console markup after the script loads) drive the pads;
 multi-touch works with one pointer per pad, the knob follows the finger
 inside the pad, and releasing, hiding the tab or losing window focus
 neutralises both pads immediately. A page loaded while Touch mode is already
-active renders the pads straight away. The same deadzone and per-axis
-inversion from *Input tuning* apply. Touch input owns the
+active renders the pads straight away. The same deadzone, per-axis
+inversion, profile stick shaping and **Stick sensitivity** from *Input
+tuning* apply. Touch input owns the
 `ui:<client_id>` lease exactly like keyboard/gamepad input.
 
 **Touch lift-off behaviour** is configurable under *Input tuning → Touch
@@ -420,9 +432,12 @@ pill. Arming runs the preflight check first:
 While disarmed, motion axes and `takeoff`/plugin starts are rejected;
 **land**, **E-stop**, **calibrate** and **headless** always remain available,
 and both **Land** and **E-Stop** disarm the drone and neutralise the sticks.
-Arm via the drawer's *Safety* section (`POST /safety/arm`), via the WebSocket
-(`{"type": "arm"}`), or programmatically through `AppState.arm()`; failed
-arming returns the concrete preflight reasons.
+Arm via the gamepad's **R1** (in Gamepad mode; works while disarmed and runs
+the same preflight), the drawer's *Safety* section (`POST /safety/arm`), via
+the WebSocket (`{"type": "arm"}`), or programmatically through
+`AppState.arm()`; failed arming shows/returns the concrete preflight reasons.
+R1 is edge-triggered and never grabs the pilot lease in the arming snapshot:
+sticks start contributing on the next snapshot.
 
 ### Pilot ownership & command policy
 
@@ -449,7 +464,9 @@ free`) with **Take control** and **Release control** buttons backed by
 
 > The full rationale lives in [ADR 0004](docs/decisions/0004-pilot-ownership-and-command-policy.md);
 > the console state machine, touch lift-off and honest capture decisions in
-> [ADR 0005](docs/decisions/0005-console-input-state-machine-touch-liftoff-and-honest-capture.md).
+> [ADR 0005](docs/decisions/0005-console-input-state-machine-touch-liftoff-and-honest-capture.md);
+> R1 arming and decoupled absolute-stick shaping in
+> [ADR 0006](docs/decisions/0006-r1-arm-and-gentle-absolute-stick-shaping.md).
 
 The console mirrors the *controller's accepted state* (not local intent):
 axes displays, mode pills and throttle all sync from the controller
@@ -484,16 +501,26 @@ Optional open-loop manoeuvres (`TimedHover`, `SlowRotate`, `Figure8`,
 Select **Precise** (default), **Normal** or **Aggressive** under *Flight
 profile*. All three are tuned gently for small-room flying:
 
-| Profile | Accel ratio | Decel ratio | Expo | Immediate boost |
-|---------|:-----------:|:-----------:|:----:|:---------------:|
-| **Precise** *(default)* | 0.35 | 5.0 | 0.08 | 0.02 |
-| **Normal** | 0.50 | 4.0 | 0.20 | 0.04 |
-| **Aggressive** | 0.90 | 3.0 | 0.50 | 0.06 |
+| Profile | Accel ratio | Decel ratio | Keyboard `expo_factor` | Immediate boost | Stick expo | Stick scale |
+|---------|:-----------:|:-----------:|:----------------------:|:---------------:|:----------:|:-----------:|
+| **Precise** *(default)* | 0.35 | 5.0 | 0.08 | 0.02 | 0.70 | 0.65 |
+| **Normal** | 0.50 | 4.0 | 0.20 | 0.04 | 0.45 | 0.85 |
+| **Aggressive** | 0.90 | 3.0 | 0.50 | 0.06 | 0.15 | 1.00 |
 
-- `accel_ratio` sets keyboard ramp-up speed.
-- `immediate_ratio` is the one-shot first-tick kick on a key press.
-- `expo_factor` shapes the response curve (keyboard ramp and gamepad
-  cyclic/yaw; gamepad throttle stays linear).
+- `accel_ratio` sets keyboard ramp-up speed and `immediate_ratio` is the
+  one-shot first-tick kick on a key press.
+- `expo_factor` shapes the **keyboard** ramp/spring-back curve only.
+- `stick_expo` shapes **absolute sticks** (gamepad, touch and `/ws` abs/touch
+  input) around neutral: `output = sign(v) · |v|^(1 + stick_expo)`. For
+  example, half stick in Precise gives ~20 % authority (`0.5^1.7 · 0.65`),
+  so tiny stick movements stay gentle near centre.
+- `stick_scale` caps full-deflection cyclic/yaw authority (0.65 in Precise)
+  and the persisted **Stick sensitivity** (`0.30–1.00`, default `1.00`)
+  multiplies it further. Throttle keeps its full idle→max range while still
+  using the expo curve around hover.
+- Autopilot plugins bypass pilot stick shaping (`DirectStrategy(shaped=False)`)
+  so their normalised manoeuvre amplitudes are not distorted by profile or
+  sensitivity tuning.
 - `decel_ratio` is the brake / spring-back rate, intentionally kept high so
   sticks return to centre promptly on release.
 
@@ -544,10 +571,11 @@ readouts, quadrants and a wider controls drawer on desktop monitors:
   line** with **Take control** / **Release control** buttons, Takeoff/Land/
   E-Stop, Headless/Calibrate (plus **Flip** when `FLIP_ENABLED=true`), flight
   profile selector, a compact keyboard-shortcut legend derived from the
-  active bindings, **Input tuning** (deadzone slider, per-axis invert
-  switches, ±15 yaw/roll/pitch trim sliders matching the stock finetune,
-  key-binding selects, the Touch lift-off toggle and label — all persisted,
-  with **Reset tuning** plus **Export/Import JSON**), **Video** toggle
+  active bindings, **Input tuning** (deadzone slider, **Stick sensitivity**
+  slider for gamepad/touch cyclic & yaw gain, per-axis invert switches, ±15
+  yaw/roll/pitch trim sliders matching the stock finetune, key-binding
+  selects, the Touch lift-off toggle and label — all persisted, with **Reset
+  tuning** plus **Export/Import JSON**), **Video** toggle
   (Raw/Enhanced) with a live enhanced-stream health line, a **Reset enhanced**
   button and a **Rotate feed** (`Bx`) button, Photo and Record, a **Capture**
   list with download and delete links, a **Diagnostics** panel (loop
@@ -622,7 +650,7 @@ All endpoints are served on the same origin as the console
 | `GET` | `/safety/status` | Armed flag + preflight checks/reasons/mode |
 | `POST` | `/safety/arm` | Arm after preflight; 409 with `reasons` when rejected |
 | `POST` | `/safety/disarm` | Disarm and neutralise controls |
-| `GET` | `/input/config` | Current input tuning (deadzone, invert flags, yaw/roll/pitch trims ±15, profile, key bindings, touch release mode) |
+| `GET` | `/input/config` | Current input tuning (deadzone, stick sensitivity, invert flags, yaw/roll/pitch trims ±15, profile, key bindings, touch release mode) |
 | `PUT` | `/input/config` | Validate + persist input tuning and apply it live (409 when another pilot blocks the profile change) |
 | `POST` | `/input/config/reset` | Restore factory input tuning defaults |
 | `GET` | `/input/config/export` | Download the current tuning as `kestrel-e88-input.json` |
@@ -759,11 +787,15 @@ Frames are sent at **25 Hz** in the stock app's 8-byte format:
 
 - Cyclic sticks (roll/pitch/yaw) are centred at `128` within a `50..200` safe
   range; throttle maps upward from `128`.
-- Under `DirectStrategy` (Gamepad/Touch/plugins) a fully centred stick set
-  maps to **byte `128` everywhere — throttle `128` is hover, not idle**; the
-  latched idle frame is throttle byte `0` with centred cyclic. These wire
-  bytes are pinned by golden tests (`tests/test_control_contract.py`) and
-  asserted end-to-end against the fake drone.
+- Under `DirectStrategy` a fully centred stick set maps to **byte `128`
+  everywhere — throttle `128` is hover, not idle**. Pilot sticks (Gamepad,
+  Touch and `/ws` abs/touch input) are shaped around that centre by the
+  active profile's `stick_expo`/`stick_scale` and `stick_sensitivity`;
+  throttle keeps its full idle→max range. Autopilot plugins use the unshaped
+  mapping (`DirectStrategy(shaped=False)`). The latched idle frame is throttle
+  byte `0` with centred cyclic. These wire bytes are pinned by golden tests
+  (`tests/test_control_contract.py`) and asserted end-to-end against the fake
+  drone.
 - Flag bits: `0x01` takeoff, `0x02` land, `0x04` stop, `0x08` flip/roll
   stunt, `0x10` headless, `0x80` calibrate.
 - One-shot flags pulse for 20 ticks (0.8 s) — E-stop (`STOP_TICKS`) matches the
@@ -828,7 +860,7 @@ template.
 | `ALLOWED_HOSTS` | empty | Extra comma-separated hostnames accepted in the `Host` header |
 | `PLUGINS_ENABLED` | `false` | Enable optional open-loop manoeuvre plugins |
 | `CAPTURES_DIR` | `<repo>/captures` | Photo and video capture output directory |
-| `INPUT_CONFIG_PATH` | `<repo>/data/input.json` | Persisted input tuning (deadzone, inversion, profile, bindings) |
+| `INPUT_CONFIG_PATH` | `<repo>/data/input.json` | Persisted input tuning (deadzone, stick sensitivity, inversion, profile, bindings) |
 | `DIAGNOSTICS_ENABLED` | `true` | Record flight diagnostics events and serve `/diagnostics` |
 | `DIAGNOSTICS_DIR` | `<repo>/logs/diagnostics` | JSONL diagnostics log directory |
 | `DIAGNOSTICS_MAX_BYTES` | `2000000` | Rotate the JSONL log when it reaches this size |
@@ -901,7 +933,7 @@ values fall back to defaults with a warning.
 | Guard | Behaviour |
 |-------|-----------|
 | **25 Hz control loop** | Stock app cadence; one-shot flags and E-stop pulse for 20 ticks (0.8 s), flip holds `0x08` for 50 ticks (~2 s) |
-| **Disarmed by default** | Motion axes, `takeoff`, `flip` and plugin starts are rejected until preflight passes and `/safety/arm` (or WS `arm`) succeeds; `land`, `estop`, `calibrate` and `toggle_headless` remain available |
+| **Disarmed by default** | Motion axes, `takeoff`, `flip` and plugin starts are rejected until preflight passes and `/safety/arm`, WS `arm` or gamepad **R1** succeeds; `land`, `estop`, `calibrate` and `toggle_headless` remain available |
 | **Disarmed idle snap** | While disarmed (and no pulse is draining) the link sends the stock `AA…55` snap at ~750 ms instead of 25 Hz frames; `RC_IDLE_SNAP=false` falls back to `0x66` idle frames |
 | **Flip opt-in** | The `0x08` flip/roll stunt is disabled unless `FLIP_ENABLED=true`; even then it requires armed state and an unowned/own pilot lease (`flip_disabled` / `disarmed` / `owned_by_other`) |
 | **Preflight gate** | Arm requires running control loop + video receiver, a frame within 2 s, neutral sticks and no running plugin; failures return concrete `reasons` |

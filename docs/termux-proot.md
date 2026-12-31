@@ -100,7 +100,10 @@ then `uv sync --no-dev --python 3.12`.
 
 Controls in the console: left stick yaw / throttle, right stick roll / pitch,
 **Triangle** takeoff, **Square** land, **Circle** E-STOP, **L1** calibrate,
-**R1** headless toggle. Arm in the controls drawer first.
+**R1** arm (preflight-gated, works while disarmed). Headless toggle is in the
+controls drawer. If the sticks still feel too sensitive, lower **Stick
+sensitivity** under *Input tuning* (Precise profile already curves and caps
+cyclic/yaw).
 
 Keep Chrome in the foreground and the screen on while flying. Hiding the tab,
 switching apps or locking the screen makes the app drop inputs and the

@@ -16,13 +16,19 @@ class E88RcModel(BaseRCModel):
     STICK_RANGE: ClassVar[StickRange] = StickRange(50, 128, 200)
 
     PRESETS: ClassVar[dict[str, ControlProfile]] = {
-        # name        accel  decel  expo  immediate boost
-        # Extra gentler tuning for small-room flying: very slow ramp-up,
-        # minimal first-tick boost, low expo for subtle stick response.
-        # Decel stays high so sticks spring back promptly.
-        "normal": ControlProfile("normal", 0.5, 4.0, 0.2, 0.04),
-        "precise": ControlProfile("precise", 0.35, 5.0, 0.08, 0.02),
-        "aggressive": ControlProfile("aggressive", 0.9, 3.0, 0.5, 0.06),
+        # name        accel decel expo immediate | stick_expo stick_scale
+        # Keyboard ramp tuning stays gentle; absolute sticks (gamepad/touch)
+        # get a dedicated expo curve and a cyclic/yaw gain cap so "precise" is
+        # actually gentle near centre and at full deflection.
+        "normal": ControlProfile(
+            "normal", 0.5, 4.0, 0.2, 0.04, stick_expo=0.45, stick_scale=0.85
+        ),
+        "precise": ControlProfile(
+            "precise", 0.35, 5.0, 0.08, 0.02, stick_expo=0.70, stick_scale=0.65
+        ),
+        "aggressive": ControlProfile(
+            "aggressive", 0.9, 3.0, 0.5, 0.06, stick_expo=0.15, stick_scale=1.0
+        ),
     }
 
     def __init__(self, profile: str | ControlProfile = "precise") -> None:

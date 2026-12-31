@@ -100,8 +100,33 @@ const allZero = (a) => ['throttle', 'yaw', 'pitch', 'roll'].every((k) => Math.ab
     return s.control.mode === 'abs' ? s : null;
   }, 5000, 'auto-switch to abs');
   check('PS4 auto-detected and switched to Gamepad input (abs)', autoStatus.control.mode === 'abs');
-  await page.getByText('Mode: abs', { exact: true }).first().waitFor({ timeout: 5000 });
-  check('UI mode label shows abs after auto-switch', true);
+  await page.getByText('Gamepad · Precise', { exact: true }).first().waitFor({ timeout: 5000 });
+  check('UI mode pill shows Gamepad after auto-switch', true);
+
+  // R1 arms the drone through the safety preflight, even from disarmed.
+  await page.evaluate(async () => {
+    const r = await fetch('/safety/disarm', { method: 'POST' });
+    if (!r.ok) throw new Error(`disarm failed: ${r.status}`);
+  });
+  await waitFor(async () => !(await getStatus()).safety.armed, 3000, 'disarmed');
+  await page.evaluate(() => {
+    const b = window.__fakePad.buttons[5]; // R1
+    b.pressed = true;
+    b.value = 1;
+  });
+  const r1Armed = await waitFor(async () => {
+    const s = await getStatus();
+    return s.safety.armed ? s : null;
+  }, 4000, 'R1 arms the drone');
+  check('R1 on PS4 arms the drone (preflight-gated)', r1Armed.safety.armed === true);
+  await page.getByText('ARMED', { exact: true }).first().waitFor({ timeout: 5000 });
+  check('safety pill shows ARMED after R1', true);
+  await page.evaluate(() => {
+    const b = window.__fakePad.buttons[5];
+    b.pressed = false;
+    b.value = 0;
+  });
+  await sleep(150);
 
   // getGamepads() must be re-read continuously (not just on connect events).
   const poll1 = await page.evaluate(() => window.__pollCount);
@@ -116,8 +141,9 @@ const allZero = (a) => ['throttle', 'yaw', 'pitch', 'roll'].every((k) => Math.ab
   // Move sticks: LX=+0.5 (yaw), LY=-0.5 (throttle), RX=+0.5 (roll), RY=-0.5 (pitch).
   await page.evaluate(() => { window.__fakePad.axes = [0.5, -0.5, 0.5, -0.5]; });
   const expected = (0.5 - 0.08) / (1 - 0.08);
-  const expX = 50 + expected * 40;
-  const expY = 50 - expected * 40;
+  // The HUD puck travels 32% of the pad from centre at full deflection.
+  const expX = 50 + expected * 32;
+  const expY = 50 - expected * 32;
   const axisStatus = await waitFor(async () => {
     const s = await getStatus();
     const a = s.control.axes;
@@ -128,7 +154,8 @@ const allZero = (a) => ['throttle', 'yaw', 'pitch', 'roll'].every((k) => Math.ab
   }, 5000, 'axes propagated');
   check('analog sticks propagate to backend (deadzone-rescaled)', true,
     JSON.stringify(axisStatus.control.axes));
-  check('control source is the NiceGUI client ("ui")', axisStatus.control.source === 'ui',
+  check('control source is the NiceGUI client ("ui:<id>")',
+    String(axisStatus.control.source).startsWith('ui:'),
     axisStatus.control.source);
 
   // Quadrant cursors must follow the gamepad sticks (not just numeric values).

@@ -12,6 +12,7 @@ real :class:`~kestrel_e88.control.flight_controller.FlightController`.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -50,6 +51,8 @@ def zero_axes() -> dict[str, float]:
 
 
 NoticeKind = Literal["positive", "negative", "warning", "info"]
+# Runtime arm hook: AppState.arm(source) -> (armed, preflight reasons).
+ArmHandler = Callable[[str], tuple[bool, list[str]]]
 
 
 @dataclass(frozen=True)
@@ -72,10 +75,20 @@ class SnapshotOutcome:
 class ConsoleInput:
     """Console-side input state bound to one browser client and controller."""
 
-    def __init__(self, controller: Any, source: str, config: InputConfig) -> None:
+    def __init__(
+        self,
+        controller: Any,
+        source: str,
+        config: InputConfig,
+        *,
+        arm: ArmHandler | None = None,
+    ) -> None:
         self.controller = controller
         self.source = source
         self.config = config
+        # AppState.arm runs the safety preflight; without it the console can
+        # still fly an already-armed controller but cannot arm.
+        self._arm_handler = arm
         self.mode = str(controller.mode) if hasattr(controller, "mode") else "latched"
         self.axes = zero_axes()  # local intent (only meaningful when accepted)
         self.display_axes = zero_axes()  # accepted controller axes for the UI
@@ -169,10 +182,35 @@ class ConsoleInput:
         return result
 
     # ------------------------------------------------------------ commands
+    def _arm(self, *, notify: bool) -> tuple[bool, InputNotice | None]:
+        """Run the preflight-gated arm hook (R1 / console Arm button)."""
+        self.sync_from_controller()
+        if self.armed:
+            return True, None
+        if self._arm_handler is None:
+            notice = (
+                InputNotice("Arming is not available from this console", "warning")
+                if notify
+                else None
+            )
+            return False, notice
+        armed, reasons = self._arm_handler(self.source)
+        self.sync_from_controller()
+        if not armed:
+            self.reset_local()
+            if not notify:
+                return False, None
+            detail = "; ".join(str(reason) for reason in reasons) or "preflight failed"
+            return False, InputNotice(f"Cannot arm: {detail}", "warning")
+        self._rejection_notified = False
+        return True, InputNotice("Armed", "positive") if notify else None
+
     def send_command(
         self, command: str, *, notify_errors: bool = True
     ) -> tuple[bool, InputNotice | None]:
         canonical = canonical_command(command)
+        if canonical == "arm":
+            return self._arm(notify=notify_errors)
         result = self.controller.try_command(canonical, source=self.source)
         if not result.accepted:
             self.reset_local()
@@ -282,16 +320,10 @@ class ConsoleInput:
                     outcome.notices.append(notice)
 
         self.sync_from_controller()
-        if not self.armed:
-            # Never ramp or push input while disarmed.
-            self.reset_local()
-            if self.source == self.owner:
-                self.controller.release_source(self.source)
-                self.sync_from_controller()
-            return outcome
 
-        # Auto-select Gamepad input as soon as a controller appears. A manual
-        # switch back to Keyboard sticks until the pad disconnects/reconnects.
+        # Auto-select Gamepad input as soon as a controller appears. This also
+        # runs while disarmed so R1 can arm the drone. A manual switch back to
+        # Keyboard sticks until the pad disconnects/reconnects.
         if pad is not None and self.pending_gamepad_auto:
             self.pending_gamepad_auto = False
             if self.mode != "abs":
@@ -306,27 +338,24 @@ class ConsoleInput:
                 elif notice is not None:
                     outcome.notices.append(notice)
 
-        cfg = self.config
-        invert = {
-            "throttle": cfg.invert_throttle,
-            "yaw": cfg.invert_yaw,
-            "pitch": cfg.invert_pitch,
-            "roll": cfg.invert_roll,
-        }
+        if self.mode == "abs" and pad is None:
+            # Gamepad disappeared: release the lease immediately and fall back
+            # to Keyboard after the grace period (works disarmed too).
+            self.release_lease()
+            outcome.released = True
+            if (
+                current - self.last_gamepad_ts
+                > GAMEPAD_DISCONNECT_GRACE_MS / 1000
+            ):
+                _ok, notice = self.set_mode("latched")
+                if notice is not None:
+                    outcome.notices.append(notice)
+            return outcome
 
-        if self.mode == "abs":
-            if pad is None:
-                self.release_lease()
-                outcome.released = True
-                if (
-                    current - self.last_gamepad_ts
-                    > GAMEPAD_DISCONNECT_GRACE_MS / 1000
-                ):
-                    _ok, notice = self.set_mode("latched")
-                    if notice is not None:
-                        outcome.notices.append(notice)
-                return outcome
-            axes = gamepad_axes(pad, deadzone=cfg.deadzone, invert=invert)
+        # Gamepad buttons are edge-triggered in Gamepad (abs) mode and handled
+        # even while disarmed so R1 can arm through the safety preflight.
+        was_armed = self.armed
+        if self.mode == "abs" and pad is not None:
             command = next_gamepad_command(pad, self.prev_buttons)
             if command:
                 try:
@@ -337,9 +366,33 @@ class ConsoleInput:
                     notice = InputNotice(f"Command failed: {exc}", "negative")
                 if notice is not None:
                     outcome.notices.append(notice)
-                if not self.armed:
+                self.sync_from_controller()
+                if self.armed != was_armed:
+                    # Arming or a safety stop changed the state this snapshot:
+                    # reset local intent and wait for the next snapshot rather
+                    # than grabbing the lease with this snapshot's sticks.
                     self.reset_local()
                     return outcome
+
+        if not self.armed:
+            # Never ramp or push input while disarmed.
+            self.reset_local()
+            if self.source == self.owner:
+                self.controller.release_source(self.source)
+                self.sync_from_controller()
+            return outcome
+
+        cfg = self.config
+        invert = {
+            "throttle": cfg.invert_throttle,
+            "yaw": cfg.invert_yaw,
+            "pitch": cfg.invert_pitch,
+            "roll": cfg.invert_roll,
+        }
+
+        if self.mode == "abs":
+            assert pad is not None  # pad-less abs snapshots returned above
+            axes = gamepad_axes(pad, deadzone=cfg.deadzone, invert=invert)
             accepted = self._push_axes(axes, outcome)
             outcome.accepted = accepted
             outcome.rejected = not accepted

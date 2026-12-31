@@ -25,6 +25,7 @@ def test_input_config_defaults() -> None:
     config = InputConfig()
     assert config.deadzone == 0.08
     assert config.profile == "precise"
+    assert config.stick_sensitivity == 1.0
     assert config.invert_throttle is False
     assert config.invert_yaw is False
     assert config.invert_pitch is False
@@ -39,6 +40,19 @@ def test_input_config_defaults() -> None:
 def test_deadzone_bounds_and_finiteness(deadzone: float) -> None:
     with pytest.raises(ValidationError):
         InputConfig(deadzone=deadzone)
+
+
+@pytest.mark.parametrize(
+    "sensitivity", [-0.01, 0.29, 1.01, float("nan"), float("inf")]
+)
+def test_stick_sensitivity_bounds(sensitivity: float) -> None:
+    with pytest.raises(ValidationError):
+        InputConfig(stick_sensitivity=sensitivity)
+
+
+def test_stick_sensitivity_accepts_full_range() -> None:
+    assert InputConfig(stick_sensitivity=0.3).stick_sensitivity == 0.3
+    assert InputConfig(stick_sensitivity=1.0).stick_sensitivity == 1.0
 
 
 def test_invalid_profiles_and_extra_fields_rejected() -> None:
@@ -95,12 +109,14 @@ def test_store_persists_atomically_and_returns_copies(tmp_path: Path) -> None:
         deadzone=0.2,
         invert_yaw=True,
         profile="aggressive",
+        stick_sensitivity=0.6,
         key_bindings={**_valid_bindings(), "throttle_up": ["i"], "throttle_down": ["k"]},
     )
     saved = store.save(updated)
     assert saved == updated
     assert path.is_file()
     assert json.loads(path.read_text(encoding="utf-8"))["profile"] == "aggressive"
+    assert json.loads(path.read_text(encoding="utf-8"))["stick_sensitivity"] == 0.6
     assert [p.name for p in path.parent.iterdir() if p.name.startswith(".")] == []
 
     # Mutating a returned copy must not alter the store.
@@ -136,7 +152,13 @@ def test_store_accepts_dict_and_falls_back_on_corrupt_file(
 def test_build_core_loads_persisted_profile_and_trims(tmp_path: Path) -> None:
     input_path = tmp_path / "input.json"
     InputConfigStore(input_path).save(
-        InputConfig(profile="aggressive", trim_yaw=7, trim_roll=-3, trim_pitch=15)
+        InputConfig(
+            profile="aggressive",
+            stick_sensitivity=0.55,
+            trim_yaw=7,
+            trim_roll=-3,
+            trim_pitch=15,
+        )
     )
     settings = Settings(
         drone_ip="127.0.0.1",
@@ -151,6 +173,7 @@ def test_build_core_loads_persisted_profile_and_trims(tmp_path: Path) -> None:
     try:
         assert core.model.profile.name == "aggressive"
         assert core.input_config.get().profile == "aggressive"
+        assert core.model.stick_sensitivity == 0.55
         # Persisted stock finetune trims are mirrored onto the RC model.
         assert core.model.trim_yaw == 7.0
         assert core.model.trim_roll == -3.0
@@ -158,14 +181,17 @@ def test_build_core_loads_persisted_profile_and_trims(tmp_path: Path) -> None:
 
         updated = core.input_config.get().model_dump()
         updated["trim_yaw"] = -5
+        updated["stick_sensitivity"] = 0.4
         core.update_input_config(updated, source="test")
         assert core.model.trim_yaw == -5.0
         assert core.model.trim_roll == -3.0
+        assert core.model.stick_sensitivity == 0.4
 
         core.reset_input_config(source="test")
         assert core.model.trim_yaw == 0.0
         assert core.model.trim_roll == 0.0
         assert core.model.trim_pitch == 0.0
+        assert core.model.stick_sensitivity == 1.0
     finally:
         core.controller.protocol.stop()
         core.capture.close()

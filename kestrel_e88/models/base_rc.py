@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
@@ -31,6 +32,8 @@ class BaseRCModel(ABC):
         self.min_control_value = float(range_.min_val)
         self.center_value = float(range_.mid_val)
         self.max_control_value = float(range_.max_val)
+        # User-tunable extra gain on absolute cyclic/yaw sticks (1.0 = off).
+        self.stick_sensitivity = 1.0
         self._apply_profile(profile)
 
         self.throttle = self.center_value
@@ -50,11 +53,23 @@ class BaseRCModel(ABC):
         self.decel_rate = profile.decel_ratio * half_range
         self.expo_factor = profile.expo_factor
         self.immediate_response = profile.immediate_ratio * full_range
+        self.stick_expo = profile.stick_expo
+        self.stick_scale = profile.stick_scale
 
     def set_profile(self, name: str) -> None:
         if name not in self.PRESETS:
             raise ValueError(f"Unknown profile {name!r}")
         self._apply_profile(self.PRESETS[name])
+
+    def set_stick_sensitivity(self, sensitivity: float) -> None:
+        """Set the extra absolute-stick cyclic/yaw gain (0.0-1.0, 1 = off)."""
+        try:
+            value = float(sensitivity)
+        except (TypeError, ValueError):
+            value = 1.0
+        if not math.isfinite(value):
+            value = 1.0
+        self.stick_sensitivity = max(0.0, min(1.0, value))
 
     def set_strategy(self, strategy: Any) -> None:
         """Install a control strategy (concrete models keep a ``strategy`` attr)."""

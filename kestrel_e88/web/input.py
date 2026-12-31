@@ -49,7 +49,7 @@ PS4_COMMAND_BUTTONS: tuple[tuple[int, str], ...] = (
     (PS4_BUTTONS["square"], "land"),
     (PS4_BUTTONS["triangle"], "takeoff"),
     (PS4_BUTTONS["l1"], "calibrate"),
-    (PS4_BUTTONS["r1"], "toggle_headless"),
+    (PS4_BUTTONS["r1"], "arm"),
 )
 
 

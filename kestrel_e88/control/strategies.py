@@ -19,6 +19,9 @@ class SupportsModel(Protocol):
     min_control_value: float
     center_value: float
     max_control_value: float
+    stick_expo: float
+    stick_scale: float
+    stick_sensitivity: float
 
 
 class ControlStrategy(ABC):
@@ -49,21 +52,37 @@ class DirectStrategy(ControlStrategy):
     -1 means idle and +1 means full. Throttle is mapped to 0..1 before
     scaling so the E88 adapter's 128..200 -> 0..255 mapping puts a centred
     stick on protocol byte 128 (hover) instead of idle 0.
+
+    Every pilot axis is shaped around its neutral centre with the profile's
+    ``stick_expo`` curve; cyclic/yaw sticks are additionally capped by
+    ``stick_scale`` and the persisted user ``stick_sensitivity`` so small
+    stick movements stay gentle. Throttle always retains its full range.
+    Autopilot plugins use ``DirectStrategy(shaped=False)`` so their normalised
+    manoeuvre amplitudes are not distorted by pilot stick tuning (they keep
+    the legacy ``expo_factor`` cyclic/yaw curve and full authority).
     """
+
+    def __init__(self, *, shaped: bool = True) -> None:
+        self.shaped = shaped
 
     def update(self, model: BaseRCModel, dt: float, axes: dict[str, float]) -> None:
         del dt  # direct mapping is stateless
-        expo = model.expo_factor
+        expo = model.stick_expo if self.shaped else model.expo_factor
+        scale = (
+            model.stick_scale * model.stick_sensitivity if self.shaped else 1.0
+        )
         for axis, value in axes.items():
             if axis not in {"throttle", "yaw", "pitch", "roll"}:
                 continue
             value = clamp_axis(value)
+            sign = 1 if value >= 0 else -1
+            magnitude = abs(value)
+            if expo:
+                magnitude = magnitude ** (1 + expo)
             if axis == "throttle":
-                value = (value + 1.0) / 2.0
-            elif expo:
-                # Optional expo curve for cyclic / yaw axes only.
-                sign = 1 if value >= 0 else -1
-                value = sign * (abs(value) ** (1 + expo))
+                value = (sign * magnitude + 1.0) / 2.0
+            else:
+                value = sign * magnitude * scale
             setattr(model, axis, model._scale_normalised(value))
 
 

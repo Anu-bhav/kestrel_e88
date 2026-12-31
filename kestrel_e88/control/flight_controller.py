@@ -564,7 +564,9 @@ class FlightController:
             self.last_control_source = source
             self._takeoff_hover = False
             self.model.reset()
-            self.model.set_strategy(DirectStrategy())
+            # Plugins command normalised amplitudes directly: keep their
+            # legacy mapping untouched by pilot stick shaping/sensitivity.
+            self.model.set_strategy(DirectStrategy(shaped=False))
             self._assign_axes_locked(0.0, 0.0, 0.0, 0.0)
         self._emit("plugin_begin", plugin=name)
         return source

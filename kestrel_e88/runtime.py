@@ -155,10 +155,13 @@ class AppState:
 
     # ---------------------------------------------------------------- config
     def _apply_input_config_to_model(self, config: InputConfig) -> None:
-        """Mirror stock-app finetune trims onto the RC model (raw bytes)."""
+        """Mirror persisted tuning onto the RC model."""
         set_trims = getattr(self.model, "set_trims", None)
         if callable(set_trims):
             set_trims(config.trim_yaw, config.trim_roll, config.trim_pitch)
+        set_sensitivity = getattr(self.model, "set_stick_sensitivity", None)
+        if callable(set_sensitivity):
+            set_sensitivity(config.stick_sensitivity)
 
     def _apply_profile_change(self, candidate: InputConfig, source: str) -> None:
         current = getattr(getattr(self.model, "profile", None), "name", None)
@@ -195,6 +198,7 @@ class AppState:
             source=source,
             deadzone=saved.deadzone,
             profile=saved.profile,
+            stick_sensitivity=saved.stick_sensitivity,
             trim_yaw=saved.trim_yaw,
             trim_roll=saved.trim_roll,
             trim_pitch=saved.trim_pitch,
@@ -273,6 +277,7 @@ def build_core(settings: Settings) -> AppState:
         initial_input_config.trim_roll,
         initial_input_config.trim_pitch,
     )
+    model.set_stick_sensitivity(initial_input_config.stick_sensitivity)
     rc_adapter = E88RcProtocolAdapter(
         settings.drone_ip,
         settings.control_port,

@@ -8,8 +8,8 @@ from kestrel_e88.control.flight_controller import FlightController
 from kestrel_e88.control.strategies import DirectStrategy, LatchedThrottleStrategy
 from kestrel_e88.models.e88_rc import E88RcModel
 from kestrel_e88.services.input_config import InputConfig
-from kestrel_e88.web.console_state import ConsoleInput
-from kestrel_e88.web.schemas import GamepadState, TouchState, UiInputSnapshot
+from kestrel_e88.web.console_state import ArmHandler, ConsoleInput
+from kestrel_e88.web.schemas import GamepadButton, GamepadState, TouchState, UiInputSnapshot
 
 
 class FakeAdapter:
@@ -28,11 +28,14 @@ class FakeAdapter:
 
 
 def _console(
-    *, armed: bool = True, config: InputConfig | None = None
+    *,
+    armed: bool = True,
+    config: InputConfig | None = None,
+    arm: ArmHandler | None = None,
 ) -> tuple[ConsoleInput, FlightController, E88RcModel]:
     model = E88RcModel()
     controller = FlightController(model, FakeAdapter(), log_controls=False)
-    state = ConsoleInput(controller, "ui:tab", config or InputConfig())
+    state = ConsoleInput(controller, "ui:tab", config or InputConfig(), arm=arm)
     state.sync_from_controller()
     if armed:
         controller.arm(source="ui:tab")
@@ -40,11 +43,17 @@ def _console(
     return state, controller, model
 
 
-def _pad(axes: list[float] | None = None) -> GamepadState:
+def _pad(
+    axes: list[float] | None = None,
+    pressed: tuple[int, ...] = (),
+) -> GamepadState:
     return GamepadState(
         id="DualShock 4 (STANDARD GAMEPAD)",
         axes=axes or [0.0, 0.0, 0.0, 0.0],
-        buttons=[],
+        buttons=[
+            GamepadButton(pressed=index in pressed, value=1.0 if index in pressed else 0.0)
+            for index in range(18)
+        ],
     )
 
 
@@ -345,6 +354,119 @@ def test_gamepad_auto_switch_and_disconnect_grace() -> None:
     )
     assert controller.mode == "abs"
     assert state.gamepad_label == "PS4"
+
+
+def test_r1_arms_while_disarmed_through_preflight_hook() -> None:
+    calls: list[str] = []
+
+    def arm(source: str) -> tuple[bool, list[str]]:
+        calls.append(source)
+        controller.arm(source=source)
+        return True, []
+
+    state, controller, model = _console(armed=False, arm=arm)
+    # First snapshot with R1 held: the pad auto-selects Gamepad mode even
+    # while disarmed, and R1 runs the preflight-gated arm hook.
+    out = state.handle_snapshot(
+        UiInputSnapshot(
+            client_id="tab", gamepads=[_pad(pressed=(5,))], seq=1
+        ),
+        now=100.0,
+    )
+    assert controller.mode == "abs"
+    assert controller.armed is True
+    assert calls == ["ui:tab"]
+    assert any(n.message == "Armed" and n.kind == "positive" for n in out.notices)
+    # Arming never grabs the lease or pushes this snapshot's sticks: the next
+    # snapshot starts clean.
+    assert out.accepted is None
+    assert controller.owner_source is None
+    assert model.headless_flag is False
+
+    # Holding R1 is edge-triggered: no repeat arm call, and normal axes push
+    # resumes on the next snapshot.
+    out = state.handle_snapshot(
+        UiInputSnapshot(
+            client_id="tab", gamepads=[_pad(pressed=(5,))], seq=2
+        ),
+        now=100.1,
+    )
+    assert calls == ["ui:tab"]
+    assert out.accepted is True
+    assert controller.owner_source == "ui:tab"
+    assert model.headless_flag is False
+
+    # Releasing and pressing R1 again while already armed is a quiet no-op.
+    state.handle_snapshot(
+        UiInputSnapshot(client_id="tab", gamepads=[_pad()], seq=3), now=100.2
+    )
+    out = state.handle_snapshot(
+        UiInputSnapshot(
+            client_id="tab", gamepads=[_pad(pressed=(5,))], seq=4
+        ),
+        now=100.3,
+    )
+    assert calls == ["ui:tab"]
+    assert not any(n.message == "Armed" for n in out.notices)
+    assert controller.armed is True
+
+
+def test_r1_arm_failure_reports_preflight_reason() -> None:
+    calls: list[str] = []
+
+    def arm(source: str) -> tuple[bool, list[str]]:
+        calls.append(source)
+        return False, ["Video stream is not live"]
+
+    state, controller, _model = _console(armed=False, arm=arm)
+    out = state.handle_snapshot(
+        UiInputSnapshot(
+            client_id="tab", gamepads=[_pad(pressed=(5,))], seq=1
+        ),
+        now=100.0,
+    )
+    assert calls == ["ui:tab"]
+    assert controller.armed is False
+    assert controller.owner_source is None
+    assert out.accepted is None
+    assert any(
+        n.message == "Cannot arm: Video stream is not live"
+        and n.kind == "warning"
+        for n in out.notices
+    )
+
+
+def test_r1_without_arm_hook_stays_disarmed_with_notice() -> None:
+    state, controller, _model = _console(armed=False)
+    out = state.handle_snapshot(
+        UiInputSnapshot(
+            client_id="tab", gamepads=[_pad(pressed=(5,))], seq=1
+        ),
+        now=100.0,
+    )
+    assert controller.armed is False
+    assert controller.mode == "abs"  # auto-switched so R1 was processed
+    assert any("Arming is not available" in n.message for n in out.notices)
+
+
+def test_direct_arm_command_uses_the_same_hook() -> None:
+    calls: list[str] = []
+
+    def arm(source: str) -> tuple[bool, list[str]]:
+        calls.append(source)
+        controller.arm(source=source)
+        return True, []
+
+    state, controller, _model = _console(armed=False, arm=arm)
+    accepted, notice = state.send_command("arm")
+    assert accepted is True
+    assert notice is not None and notice.message == "Armed"
+    assert controller.armed is True
+    assert calls == ["ui:tab"]
+    # Already armed -> silent success, no duplicate preflight/event.
+    accepted, notice = state.send_command("arm")
+    assert accepted is True and notice is None
+    assert calls == ["ui:tab"]
 
 
 def test_mode_change_resets_latched_throttle() -> None:

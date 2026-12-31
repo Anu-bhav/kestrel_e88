@@ -497,12 +497,15 @@ def test_input_config_api_validates_persists_and_applies(app_env: dict[str, str]
         default = client.get("/input/config").json()
         assert default["deadzone"] == 0.08
         assert default["profile"] == "precise"
+        assert default["stick_sensitivity"] == 1.0
         assert default["key_bindings"]["throttle_up"] == ["r"]
 
         bad = client.put("/input/config", json={"deadzone": 0.9})
         assert bad.status_code == 422
         bad_profile = client.put("/input/config", json={"profile": "sport"})
         assert bad_profile.status_code == 422
+        bad_sensitivity = client.put("/input/config", json={"stick_sensitivity": 0.1})
+        assert bad_sensitivity.status_code == 422
         bad_keys = client.put("/input/config", json={"key_bindings": {"pitch_up": ["w"]}})
         assert bad_keys.status_code == 422
         assert core.input_config.get().deadzone == 0.08
@@ -516,6 +519,7 @@ def test_input_config_api_validates_persists_and_applies(app_env: dict[str, str]
                 "deadzone": 0.2,
                 "invert_yaw": True,
                 "profile": "aggressive",
+                "stick_sensitivity": 0.55,
                 "key_bindings": bindings,
             },
         )
@@ -524,13 +528,16 @@ def test_input_config_api_validates_persists_and_applies(app_env: dict[str, str]
         assert saved["deadzone"] == 0.2
         assert saved["invert_yaw"] is True
         assert saved["profile"] == "aggressive"
+        assert saved["stick_sensitivity"] == 0.55
         assert saved["key_bindings"]["throttle_up"] == ["i"]
         assert client.get("/input/config").json() == saved
         assert core.model.profile.name == "aggressive"
+        assert core.model.stick_sensitivity == 0.55
 
         reloaded = InputConfigStore(core.input_config.path)
         assert reloaded.get().deadzone == 0.2
         assert reloaded.get().profile == "aggressive"
+        assert reloaded.get().stick_sensitivity == 0.55
 
 
 # --------------------------------------------------------------- diagnostics

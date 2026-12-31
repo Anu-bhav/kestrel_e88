@@ -240,7 +240,9 @@ def _render_console(core: Any) -> None:
     source = f"ui:{client_id}"
     initial_config: InputConfig = core.input_config.get()
     config_json = json.dumps(initial_config.model_dump()).replace("</", "<\\/")
-    input_state = ConsoleInput(core.controller, source, initial_config)
+    input_state = ConsoleInput(
+        core.controller, source, initial_config, arm=core.arm
+    )
     input_state.sync_from_controller()
     ui.add_head_html(
         '<link rel="stylesheet" href="/static/app.css">'
@@ -333,6 +335,10 @@ def _render_console(core: Any) -> None:
             profile_toggle.value = cfg.profile
             deadzone_label.set_text(f"Deadzone: {cfg.deadzone:.2f}")
             deadzone_slider.value = cfg.deadzone
+            stick_sensitivity_label.set_text(
+                f"Stick sensitivity (cyclic/yaw): {cfg.stick_sensitivity:.2f}"
+            )
+            stick_sensitivity_slider.value = cfg.stick_sensitivity
             for axis, switch in invert_switches.items():
                 switch.value = bool(getattr(cfg, f"invert_{axis}"))
             for axis, slider in trim_sliders.items():
@@ -374,6 +380,11 @@ def _render_console(core: Any) -> None:
         if state["updating_ui"]:
             return
         apply_config_changes({"deadzone": round(float(value), 3)})
+
+    def set_stick_sensitivity(value: float) -> None:
+        if state["updating_ui"]:
+            return
+        apply_config_changes({"stick_sensitivity": round(float(value), 2)})
 
     def set_invert(axis: str, value: bool) -> None:
         if state["updating_ui"]:
@@ -450,14 +461,7 @@ def _render_console(core: Any) -> None:
         return accepted
 
     def arm_drone() -> None:
-        armed, reasons = core.arm(source=source)
-        if not armed:
-            ui.notify("Cannot arm: " + "; ".join(reasons), type="warning")
-        else:
-            ui.notify("Armed", type="positive")
-        input_state.sync_from_controller()
-        render_axes()
-        update_status()
+        send_command("arm")
 
     def disarm_drone() -> None:
         core.disarm(source=source)
@@ -787,6 +791,17 @@ def _render_console(core: Any) -> None:
                     step=0.01,
                     value=initial_config.deadzone,
                     on_change=lambda e: set_deadzone(e.value),
+                ).classes("tuning-slider")
+                stick_sensitivity_label = ui.label(
+                    "Stick sensitivity (cyclic/yaw): "
+                    f"{initial_config.stick_sensitivity:.2f}"
+                ).classes("tuning-label")
+                stick_sensitivity_slider = ui.slider(
+                    min=0.3,
+                    max=1.0,
+                    step=0.05,
+                    value=initial_config.stick_sensitivity,
+                    on_change=lambda e: set_stick_sensitivity(e.value),
                 ).classes("tuning-slider")
                 with ui.element("div").classes("switch-grid"):
                     for axis, label in (

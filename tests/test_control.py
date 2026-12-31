@@ -50,6 +50,23 @@ def test_default_profile_is_precise_and_presets_are_gentle() -> None:
     assert presets["precise"].decel_ratio >= 5.0
     assert presets["normal"].decel_ratio >= 4.0
     assert presets["aggressive"].decel_ratio >= 3.0
+    # Absolute sticks (gamepad/touch) get their own curve and gain cap:
+    # precise is the most curved and most capped, aggressive the closest to
+    # linear full authority.
+    assert (
+        presets["precise"].stick_expo
+        > presets["normal"].stick_expo
+        > presets["aggressive"].stick_expo
+        >= 0.0
+    )
+    assert (
+        presets["precise"].stick_scale
+        < presets["normal"].stick_scale
+        < presets["aggressive"].stick_scale
+        <= 1.0
+    )
+    assert presets["precise"].stick_scale <= 0.7
+    assert presets["normal"].stick_scale <= 0.9
 
 
 def test_latched_throttle_ramps_and_holds() -> None:
@@ -72,11 +89,72 @@ def test_direct_strategy_maps_throttle_and_cyclic() -> None:
     model.set_strategy(DirectStrategy())
     model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
     assert model.throttle == 164
+    # Throttle keeps its full physical range (idle 128, max 200) around the
+    # centred hover byte; cyclic sticks are capped by the precise profile's
+    # stick_scale (0.65) even at full deflection.
     model.update(0.04, {"throttle": -1.0, "yaw": 1.0, "pitch": -1.0, "roll": -1.0})
     assert model.throttle == 128
-    assert model.yaw == 200
-    assert model.pitch == 50
-    assert model.roll == 50
+    assert model.yaw == pytest.approx(128 + 0.65 * 72)
+    assert model.pitch == pytest.approx(128 - 0.65 * 78)
+    assert model.roll == pytest.approx(128 - 0.65 * 78)
+    model.update(0.04, {"throttle": 1.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
+    assert model.throttle == 200
+
+
+def test_direct_strategy_stick_curve_is_gentle_and_profile_ordered() -> None:
+    def yaw_byte(profile: str, stick: float) -> float:
+        model = E88RcModel(profile=profile)
+        model.set_strategy(DirectStrategy())
+        model.update(0.04, {"throttle": 0.0, "yaw": stick, "pitch": 0.0, "roll": 0.0})
+        return model.yaw
+
+    for stick in (0.25, 0.5, 1.0):
+        precise = yaw_byte("precise", stick)
+        normal = yaw_byte("normal", stick)
+        aggressive = yaw_byte("aggressive", stick)
+        assert 128 < precise < normal < aggressive <= 200
+    # Half stick in precise must stay clearly below half authority: the
+    # profile's expo curve plus scale make small stick movements gentle.
+    half_precise = (yaw_byte("precise", 0.5) - 128) / 72
+    assert half_precise < 0.21
+    # Full deflection is still useful, just capped (0.65 of full authority).
+    assert (yaw_byte("precise", 1.0) - 128) / 72 == pytest.approx(0.65)
+    # Throttle keeps full range in every profile.
+    for profile in ("precise", "normal", "aggressive"):
+        model = E88RcModel(profile=profile)
+        model.set_strategy(DirectStrategy())
+        model.update(0.04, {"throttle": 1.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
+        assert model.throttle == 200
+
+
+def test_stick_sensitivity_scales_cyclic_and_yaw_only() -> None:
+    model = E88RcModel(profile="precise")
+    model.set_strategy(DirectStrategy())
+    axes = {"throttle": 1.0, "yaw": 1.0, "pitch": -1.0, "roll": 1.0}
+    model.set_stick_sensitivity(1.0)
+    model.update(0.04, axes)
+    full_yaw = model.yaw - 128
+    full_pitch = model.pitch - 128
+    full_roll = model.roll - 128
+    assert full_yaw == pytest.approx(0.65 * 72)
+    assert full_pitch == pytest.approx(-0.65 * 78)
+    assert model.throttle == 200
+
+    model.set_stick_sensitivity(0.5)
+    model.update(0.04, axes)
+    assert model.yaw - 128 == pytest.approx(full_yaw * 0.5)
+    assert model.pitch - 128 == pytest.approx(full_pitch * 0.5)
+    assert model.roll - 128 == pytest.approx(full_roll * 0.5)
+    # Throttle authority is never clipped by the cyclic/yaw gain.
+    assert model.throttle == 200
+
+    # Out-of-range and non-finite values are clamped/ignored defensively.
+    model.set_stick_sensitivity(-2.0)
+    assert model.stick_sensitivity == 0.0
+    model.set_stick_sensitivity(float("nan"))
+    assert model.stick_sensitivity == 1.0
+    model.set_stick_sensitivity(5.0)
+    assert model.stick_sensitivity == 1.0
 
 
 def test_controller_mode_switch_resets_model() -> None:
@@ -138,7 +216,9 @@ def test_abs_failsafe_falls_back_to_idle_not_hover() -> None:
     controller.set_axes_from("ui", 0.0, 0.0, 0.0, 0.5)
     model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.5})
     assert model.throttle == 164  # gamepad centre = hover
-    roll_expected = 128 + (0.5 ** (1 + model.expo_factor)) * 72
+    roll_expected = (
+        128 + (0.5 ** (1 + model.stick_expo)) * model.stick_scale * 72
+    )
     assert model.roll == pytest.approx(roll_expected, abs=1e-6)
 
     controller.reset_controls()

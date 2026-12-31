@@ -179,7 +179,8 @@ the product stack. Hardware-unverified behaviours remain as listed in
 Independent audit of the full stack plus a real-drone wire check (passive
 watch → `Bv` stream → idle snap → `Bx` rotate/photo → `Bw` stop; flight stages
 skipped) surfaced real backend bugs and frontend wiring gaps. All items below
-are implemented and verified; changes are uncommitted on the working tree.
+are implemented, verified, committed and pushed to `origin/main` (`10ce52d`,
+`811af7d`).
 
 | ID | Task | Priority | Status | Depends on | Acceptance / verification |
 |----|------|----------|--------|------------|---------------------------|
@@ -205,4 +206,18 @@ flight stages remain skipped.
   phase is polish only).
 - External CDN fonts/assets — the drone AP is offline; the console stays
   self-hosted.
-- Committing or pushing: the working tree is left for owner review.
+
+## Phase 11 — R1 arming + gentler joystick response (2026-12-31)
+
+| ID | Task | Priority | Status | Depends on | Acceptance / verification |
+|----|------|----------|--------|------------|---------------------------|
+| P11-01 | Bind PS4 R1 to arm through the safety preflight (`ConsoleInput` arm hook → `AppState.arm`), allow gamepad connect/buttons while disarmed so R1 works before first arm, keep headless unbound on the pad; no lease grab or axis push in the arming snapshot | High | DONE | — | `tests/test_input.py` (R1→arm edge, no headless binding), `tests/test_console_state.py` (R1 arms disarmed via hook, preflight failure notice, quiet no-op when armed, direct arm command), `tests/test_ui.py` wiring markers. |
+| P11-02 | Make gamepad/touch/`/ws` absolute sticks gentler: dedicated `ControlProfile.stick_expo` + `stick_scale` separate from keyboard `expo_factor`, shaped pilot `DirectStrategy`, unshaped plugin mapping, persisted `InputConfig.stick_sensitivity` (0.3–1.0) + Input tuning slider | High | DONE | — | `tests/test_control.py` (profile ordering, precise half-stick < 0.21 authority, sensitivity scaling, throttle full range), `tests/test_control_contract.py` (updated wire goldens), `tests/test_input_config.py` / `tests/test_ws_and_api.py` (validation, persistence, live apply), `tests/test_fake_drone_e2e.py` (precise yaw byte 210). |
+| P11-03 | Docs: README controller/profile/tuning/API/safety updates, Termux phone guide, ADR 0006, TODO Phase 11; Phase 10 git status correction | Low | DONE | P11-01, P11-02 | README/TODO/ADR updated; docs match implementation. |
+
+## Completion log (2026-12-31) — Phase 11
+
+`pytest -q` → **281 passed** (63.4 s); `ruff check kestrel_e88 tests` → clean;
+`ty check --python .venv kestrel_e88` → clean; `git diff --check` → clean.
+No protocol changes and no drone flight performed. Hardware verification of
+R1 on a physical PS4 pad and subjective stick feel remain for the pilot.

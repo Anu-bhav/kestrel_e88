@@ -45,6 +45,11 @@ class InputConfig(BaseModel):
     invert_pitch: bool = False
     invert_roll: bool = False
     profile: InputProfile = "precise"
+    # Extra gain multiplier on absolute cyclic/yaw sticks (gamepad + touch).
+    # 1.0 leaves the flight profile's own response curve untouched; lower
+    # values make the joystick progressively gentler. Throttle keeps its
+    # full range so climb/descent authority is never clipped.
+    stick_sensitivity: float = Field(default=1.0, ge=0.3, le=1.0)
     # Explicit touch-pad lift-off behaviour: "hover" keeps direct centred
     # mapping (E88 byte 128); "idle" drops to latched idle (byte 0).
     touch_release_mode: TouchReleaseMode = "hover"
