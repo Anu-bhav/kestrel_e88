@@ -42,24 +42,13 @@ class E88RcModel(BaseRCModel):
         self.trim_pitch = 0.0
 
     def update(self, dt: float, axes: dict[str, float]) -> None:
+        # Model axes stay untrimmed: trims are added by the protocol adapter
+        # when encoding the packet. Mutating the stick values here would feed
+        # the offset back into ramping strategies and accumulate every tick.
         self.strategy.update(self, dt, axes)
-        self._apply_trims()
-
-    def _apply_trims(self) -> None:
-        if self.trim_yaw:
-            self.yaw = self._clamp_raw(self.yaw + self.trim_yaw)
-        if self.trim_roll:
-            self.roll = self._clamp_raw(self.roll + self.trim_roll)
-        if self.trim_pitch:
-            self.pitch = self._clamp_raw(self.pitch + self.trim_pitch)
-
-    def _clamp_raw(self, value: float) -> float:
-        lo = float(self.min_control_value)
-        hi = float(self.max_control_value)
-        return max(lo, min(hi, value))
 
     def set_trims(self, yaw: float, roll: float, pitch: float) -> None:
-        """Set raw byte-offset trims (stock app ±15); 0 disables a trim."""
+        """Set raw stick-offset trims (stock app ±15); 0 disables a trim."""
         self.trim_yaw = float(yaw)
         self.trim_roll = float(roll)
         self.trim_pitch = float(pitch)

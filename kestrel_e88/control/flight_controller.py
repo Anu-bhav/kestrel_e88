@@ -34,6 +34,16 @@ _PASSIVE_SOURCES = {
     "disarmed",
     "plugin-stop",
 }
+# One-shot model flags that the protocol adapter converts into timed pulses.
+# They count as pending work before the first packet is built so a command
+# issued while disarmed is not delayed to the next idle-snap tick.
+_ONE_SHOT_MODEL_FLAGS = (
+    "takeoff_flag",
+    "land_flag",
+    "stop_flag",
+    "calibration_flag",
+    "flip_flag",
+)
 
 EventSink = Callable[..., None]
 
@@ -635,10 +645,12 @@ class FlightController:
                 elif name == "land":
                     self._neutralise_locked("land")
                     self.armed = False
+                    self._sync_protocol_armed_locked()
                     self.model.land()
                 elif name == "estop":
                     self._neutralise_locked("estop")
                     self.armed = False
+                    self._sync_protocol_armed_locked()
                     self.model.emergency_stop()
                 elif name == "calibrate":
                     self._neutralise_locked("calibrate")
@@ -772,7 +784,12 @@ class FlightController:
                 draining = False
                 if idle_snapping:
                     pending = getattr(self.protocol, "has_pending_pulses", None)
-                    draining = callable(pending) and bool(pending())
+                    draining = (
+                        callable(pending) and bool(pending())
+                    ) or any(
+                        bool(getattr(self.model, attr, False))
+                        for attr in _ONE_SHOT_MODEL_FLAGS
+                    )
                 if not idle_snapping or draining or tick_number % snap_ticks == 0:
                     try:
                         packet = self.protocol.build_control_packet(self.model)

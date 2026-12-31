@@ -138,11 +138,13 @@ class E88RcProtocolAdapter:
         if getattr(model, "headless_flag", False):
             flags |= 0x10
 
+        # Stock finetune offsets are added at encode time; model axes remain
+        # pure pilot input so ramping strategies cannot accumulate the trim.
         packet = self._packet(
-            roll=self._center_axis(model.roll),
-            pitch=self._center_axis(model.pitch),
+            roll=self._center_axis(model.roll + getattr(model, "trim_roll", 0.0)),
+            pitch=self._center_axis(model.pitch + getattr(model, "trim_pitch", 0.0)),
             throttle=self._throttle(model.throttle),
-            yaw=self._center_axis(model.yaw),
+            yaw=self._center_axis(model.yaw + getattr(model, "trim_yaw", 0.0)),
             flags=flags,
         )
         if flags != self._last_flags:

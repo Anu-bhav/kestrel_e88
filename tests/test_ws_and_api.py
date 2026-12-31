@@ -4,7 +4,9 @@ import json
 import time
 from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from kestrel_e88.config import Settings
 from kestrel_e88.services.input_config import InputConfigStore
@@ -71,11 +73,59 @@ def test_routes_return_503_without_core(app_env: dict[str, str]) -> None:
 
 
 # ------------------------------------------------------------------ WebSocket
+def test_ws_handshake_enforces_same_origin_and_host(app_env: dict[str, str]) -> None:
+    with _client() as client:
+        # Same-origin browser handshakes and non-browser clients (no Origin) work.
+        for headers in ({}, {"Origin": "http://localhost"}):
+            with client.websocket_connect("ws://localhost/ws", headers=headers) as ws:
+                ws.send_json({"type": "ping"})
+                assert ws.receive_json() == {"type": "pong"}
+
+        for headers in (
+            {"Origin": "http://evil.example"},
+            {"Origin": "http://localhost:8000"},
+            {"Origin": "null"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {"Host": "evil.example"},
+        ):
+            with (
+                pytest.raises(WebSocketDisconnect),
+                client.websocket_connect("ws://localhost/ws", headers=headers),
+            ):
+                pass
+
+        # The browser input socket is guarded by the same handshake check.
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect(
+                "ws://localhost/ws/ui", headers={"Origin": "http://evil.example"}
+            ),
+        ):
+            pass
+
+
+def test_ws_accepts_documented_flip_command(app_env: dict[str, str]) -> None:
+    with _client() as client:
+        core = client.app.state.core
+        _go_live(client)
+        assert client.post("/safety/arm").status_code == 200
+        with client.websocket_connect("ws://localhost/ws") as ws:
+            # The schema accepts flip; the stock gate rejects it cleanly.
+            ws.send_json({"type": "flip"})
+            error = ws.receive_json()
+            assert error["type"] == "error"
+            assert "Flip is disabled" in error["detail"]
+
+            core.controller.enable_flip = True
+            ws.send_json({"type": "flip"})
+            _wait_for(lambda: core.controller.protocol.has_pending_pulses())
+
+
 def test_ws_rejects_malformed_and_non_finite_messages(app_env: dict[str, str]) -> None:
     with _client() as client:
         _go_live(client)
         assert client.post("/safety/arm").status_code == 200
-        with client.websocket_connect("/ws") as ws:
+        with client.websocket_connect("ws://localhost/ws") as ws:
             ws.send_text("{not json")
             assert ws.receive_json() == {"type": "error", "detail": "malformed JSON"}
 
@@ -132,7 +182,7 @@ def test_ws_rejects_malformed_and_non_finite_messages(app_env: dict[str, str]) -
 def test_ws_arm_disarm_and_disarmed_gating(app_env: dict[str, str]) -> None:
     with _client() as client:
         core = client.app.state.core
-        with client.websocket_connect("/ws") as ws:
+        with client.websocket_connect("ws://localhost/ws") as ws:
             # Video is not live yet, so preflight rejects arming.
             ws.send_json({"type": "arm"})
             rejected = ws.receive_json()
@@ -175,7 +225,7 @@ def test_ws_multi_client_ownership_and_disconnect_isolation(app_env: dict[str, s
         _go_live(client)
         assert client.post("/safety/arm").status_code == 200
 
-        with client.websocket_connect("/ws") as ws1:
+        with client.websocket_connect("ws://localhost/ws") as ws1:
             ws1.send_json(
                 {
                     "type": "axes",
@@ -190,7 +240,7 @@ def test_ws_multi_client_ownership_and_disconnect_isolation(app_env: dict[str, s
             owner = core.controller.owner_source
             assert owner is not None and owner.startswith("ws:")
 
-            with client.websocket_connect("/ws") as ws2:
+            with client.websocket_connect("ws://localhost/ws") as ws2:
                 ws2.send_json(
                     {
                         "type": "axes",
@@ -229,7 +279,7 @@ def test_ws_multi_client_ownership_and_disconnect_isolation(app_env: dict[str, s
         assert snap["armed"] is True
 
         # Another client can now take over.
-        with client.websocket_connect("/ws") as ws3:
+        with client.websocket_connect("ws://localhost/ws") as ws3:
             ws3.send_json(
                 {
                     "type": "axes",
@@ -250,12 +300,12 @@ def test_ws_ui_spoof_rejected_and_disconnect_isolated(
     with _client() as client:
         core = client.app.state.core
         assert core is not None
-        with client.websocket_connect("/ws/ui") as ws1:
+        with client.websocket_connect("ws://localhost/ws/ui") as ws1:
             ws1.send_json({"client_id": "tab-a", "keys": ["w"], "seq": 1})
             _wait_for(lambda: core.ui_input.latest("tab-a") is not None)
 
             # Second connection cannot claim the id already bound to ws1.
-            with client.websocket_connect("/ws/ui") as ws2:
+            with client.websocket_connect("ws://localhost/ws/ui") as ws2:
                 ws2.send_json({"client_id": "tab-a", "keys": ["s"], "seq": 99})
                 # A subsequent valid snapshot from ws2's own id proves the
                 # spoofed one was dropped (processed in order).
@@ -295,7 +345,7 @@ def test_ws_ui_changed_client_id_warning_and_throttled_logs(
     with _client() as client:
         core = client.app.state.core
         assert core is not None
-        with client.websocket_connect("/ws/ui") as ws:
+        with client.websocket_connect("ws://localhost/ws/ui") as ws:
             ws.send_json({"client_id": "tab-bound", "keys": [], "seq": 1})
             _wait_for(lambda: core.ui_input.latest("tab-bound") is not None)
             for seq in range(2, 8):
@@ -345,7 +395,7 @@ def test_throttled_log_aggregates_repeats_and_emits_summary(caplog, monkeypatch)
 def test_ws_error_replies_preserved_under_malformed_flood(
     app_env: dict[str, str],
 ) -> None:
-    with _client() as client, client.websocket_connect("/ws") as ws:
+    with _client() as client, client.websocket_connect("ws://localhost/ws") as ws:
         for _ in range(12):
             ws.send_text("{not json")
         for _ in range(12):
@@ -361,7 +411,7 @@ def test_ws_ui_registry_push_validation_and_disconnect_release(
     with _client() as client:
         core = client.app.state.core
         assert core is not None
-        with client.websocket_connect("/ws/ui") as ws:
+        with client.websocket_connect("ws://localhost/ws/ui") as ws:
             ws.send_json(
                 {
                     "client_id": "tab-1",
@@ -397,7 +447,7 @@ def test_ws_ui_registry_push_validation_and_disconnect_release(
         assert core.controller.set_mode("touch", source="ui:tab-2") is True
         assert core.controller.set_axes_from("ui:tab-2", 0.0, 0.5, 0.0, 0.0) is True
         assert core.controller.owner_source == "ui:tab-2"
-        with client.websocket_connect("/ws/ui") as ws:
+        with client.websocket_connect("ws://localhost/ws/ui") as ws:
             ws.send_json({"client_id": "tab-2", "touch": {"active": True, "left_x": 0.5}})
             _wait_for(lambda: core.ui_input.latest("tab-2") is not None)
             assert client.get("/status").json()["input"]["ui_clients"] == 1

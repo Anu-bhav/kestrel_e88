@@ -173,3 +173,36 @@ correction (8090 inbound status frames) is receive-side observability,
 documented as §4 item 7 and implemented in the verification harness, not in
 the product stack. Hardware-unverified behaviours remain as listed in
 [`checklist.md`](checklist.md) Phase 7/9.
+
+## Phase 10 — Audit fixes + cockpit UI polish (2026-12-31)
+
+Independent audit of the full stack plus a real-drone wire check (passive
+watch → `Bv` stream → idle snap → `Bx` rotate/photo → `Bw` stop; flight stages
+skipped) surfaced real backend bugs and frontend wiring gaps. All items below
+are implemented and verified; changes are uncommitted on the working tree.
+
+| ID | Task | Priority | Status | Depends on | Acceptance / verification |
+|----|------|----------|--------|------------|---------------------------|
+| P10-01 | Protocol/model fixes: apply yaw/roll/pitch trims at packet encoding only (no per-tick feedback accumulation); make one-shot model flags count as pending work so a command issued while disarmed is not delayed by idle snap; sync protocol armed state on land/E-stop; accept `flip` as a WS command | High | DONE | — | `tests/test_protocol_discoveries.py` (trim/latched accumulation, one-shot pulse, disarmed gating); full suite. |
+| P10-02 | Web/security fixes: validate Host/Origin/Sec-Fetch-Site on WebSocket handshakes pre-accept (`websocket.close` 1008); roll back live profile when persisting input config fails; read full 65535-byte camera-probe datagram and only store `probe_reply` for genuine replies | High | DONE | — | `tests/test_ws_and_api.py` (origin/host/`/ws/ui` guards), `tests/test_input_config.py` (save-failure rollback), `tests/test_protocol_discoveries.py` (probe datagram). |
+| P10-03 | Cockpit frontend polish: delegated touch-pad pointer handling (pads mount after script load; 62% knob travel); drawer state survives server class updates; on-stage REC/plugin/Input-offline chips; semantic ARMED/DISARMED and link-warn pills; `/ws/ui` close clears stale intent and reconnects; status grid with wrapped side groups (no readout/pill overlap at any width); collapsible Input tuning + Diagnostics; shortcut legend; emerald Quasar palette overrides + dark uploader; video scrim; shortcut/focus-visible/a11y labels | Medium | DONE | — | `tests/test_ui.py`; browser verification `scratch/verify_polish.js` (29/29), `scratch/layout_pills.js` (13 widths × calm/all-chips), `scratch/kestrel_ui_check.js` (24/24), `scratch/audit_current.js` snapshots. |
+| P10-04 | Docs + verification script maintenance: README UI/touch sections, TODO Phase 10, scratch scripts aligned with current filename format (`_mmm` ms) and `object-fit: contain` raw feed | Low | DONE | P10-03 | README/TODO updated; scripts re-run clean against the isolated server. |
+| P10-05 | Glassmorphism pass + axis dock redesign: shared glass tokens (`--glass-*`, `--key-*`) applied to all chrome surfaces, Quasar toasts/menus/uploader button, opaque `@supports not (backdrop-filter)` fallback; unified `.axis-pair` instrument dock with emerald/sky HUD pads, fading crosshair, centre reticle, four chevrons and magnitude-scaled glowing puck at 32% travel; `PerformanceMonitor` FPS measured over the current contiguous burst so idle gaps between enhanced viewers do not dilute `processing_fps` | Medium | DONE | P10-03 | `tests/test_ui.py` (new axis markup + 32% travel), `tests/test_enhance.py` (idle-gap FPS regression); browser verification `scratch/verify_polish.js` (32/32, includes glass blur + pad markup checks), `scratch/kestrel_ui_check.js` (24/24), `scratch/layout_pills.js` (13 widths), `scratch/shot_glass*.js` visual review. |
+
+## Completion log (2026-12-31) — Phase 10
+
+`pytest -q` → **268 passed**; `ruff check kestrel_e88 tests` → clean;
+`ty check kestrel_e88` → clean; `git diff --check` → clean.
+Browser checks against the isolated server (fake drone on `:18080`, web on
+`:8001`): `verify_polish.js` **32/32**, `kestrel_ui_check.js` **24/24**
+(requires an armed controller for the quadrant test), `layout_pills.js`
+clean at 13 widths. No protocol changes; `APKDecompile/scripts/e88_wire_harness.py`
+flight stages remain skipped.
+
+### Deliberately not done
+
+- Restyling/removing the full-bleed cockpit layout the owner likes (this
+  phase is polish only).
+- External CDN fonts/assets — the drone AP is offline; the console stays
+  self-hosted.
+- Committing or pushing: the working tree is left for owner review.

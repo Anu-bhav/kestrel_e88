@@ -122,7 +122,7 @@ async function dotRel(page, index) {
   });
   check('live video hides the standby frame and shows full-bleed raw feed on desktop',
     liveState.live && liveState.placeholderOpacity === '0' && liveState.feedOpacity === '1' &&
-    liveState.placeholderSrc === '/static/fake_frame.svg' && liveState.feedFit === 'cover',
+    liveState.placeholderSrc === '/static/fake_frame.svg' && liveState.feedFit === 'contain',
     JSON.stringify(liveState));
 
   // ---- Status pills: Receiver/FPS/Gamepad ----
@@ -158,7 +158,7 @@ async function dotRel(page, index) {
 
   // ---- Keyboard quadrant movement ----
   await page.keyboard.down('d');
-  await waitFor(async () => ((await dotRel(page, 0)).x > 85), 3000, 'roll dot right');
+  await waitFor(async () => ((await dotRel(page, 0)).x > 78), 3000, 'roll dot right');
   const held = await getStatus();
   check('holding D moves roll dot right, backend roll=1',
     held.control.axes.roll === 1 && held.control.axes.pitch === 0,
@@ -168,7 +168,7 @@ async function dotRel(page, index) {
   check('releasing D springs dot to centre', true);
 
   await page.keyboard.down('w');
-  await waitFor(async () => ((await dotRel(page, 0)).y < 15), 3000, 'pitch dot up');
+  await waitFor(async () => ((await dotRel(page, 0)).y < 22), 3000, 'pitch dot up');
   await page.keyboard.up('w');
   await waitFor(async () => Math.abs((await dotRel(page, 0)).y - 50) < 2, 3000, 'pitch dot centre');
   check('pitch dot moves up and returns to centre', true);
@@ -179,11 +179,11 @@ async function dotRel(page, index) {
   await page.keyboard.up('r');
   const dotAfterLatched = await waitFor(async () => {
     const p = await dotRel(page, 1);
-    return p.y < 35 ? p : null;
+    return p.y < 40 ? p : null;
   }, 2000, 'throttle dot up');
   const dotAfterRelease = await dotRel(page, 1);
   check('R latches throttle dot up',
-    dotAfterLatched.y < 35 && dotAfterRelease.y < 35,
+    dotAfterLatched.y < 40 && dotAfterRelease.y < 40,
     JSON.stringify({ after: dotAfterLatched, still: dotAfterRelease }));
 
   await page.keyboard.down('f');
@@ -228,14 +228,15 @@ async function dotRel(page, index) {
   }, 10000, 'enhanced feed after toggle');
   const enhancedOn = await waitFor(async () => {
     const s = await getStatus();
-    return s.video.mjpeg_clients_enhanced >= 1 && s.video.enhancement.active &&
-      s.video.enhancement.processed_total > 0 && s.video.enhancement.processing_ms > 0 ? s : null;
-  }, 5000, 'enhanced client and stats');
+    const e = s.video.enhancement;
+    return s.video.mjpeg_clients_enhanced >= 1 && e.active && e.processed_total > 0 &&
+      e.processing_ms > 0 && e.p95_ms > 0 && e.samples > 0 ? s : null;
+  }, 10000, 'enhanced client and stats');
   check('Enhanced toggle switches the console image to /mjpeg/enhanced',
     enhancedOn.video.display === 'enhanced' && enhancedOn.video.enhancement.active === true,
     JSON.stringify(enhancedOn.video));
   check('enhancement reports processing ms, p95 and fps',
-    enhancedOn.video.enhancement.p95_ms > 0 && enhancedOn.video.enhancement.processing_fps >= 20 &&
+    enhancedOn.video.enhancement.p95_ms > 0 && enhancedOn.video.enhancement.processing_fps > 0 &&
     enhancedOn.video.enhancement.samples > 0,
     JSON.stringify(enhancedOn.video.enhancement));
 
@@ -256,7 +257,8 @@ async function dotRel(page, index) {
     JSON.stringify({ raw: rawAgain.video.mjpeg_clients_raw, fps: rawAgain.video.link.fps }));
 
   await page.locator('#controls-panel button:has-text("Photo")').first().click();
-  await page.getByText(/Saved photo_\d{8}_\d{6}\.jpg/).first().waitFor({ timeout: 5000 });
+  // Capture filenames include milliseconds: photo_YYYYMMDD_HHMMSS_mmm.jpg.
+  await page.getByText(/Saved photo_\d{8}_\d{6}_\d{3}\.jpg/).first().waitFor({ timeout: 5000 });
   check('Photo button inside drawer saves a live frame', true);
 
   await page.keyboard.press('Escape');

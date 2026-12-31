@@ -369,10 +369,13 @@ on-screen pads mapped like a Mode-2 transmitter:
 | Left pad | Yaw (horizontal) / Throttle (vertical) |
 | Right pad | Roll (horizontal) / Pitch (vertical) |
 
-Pointer events drive the pads (multi-touch works, one pointer per pad), the
-knob follows the finger inside the pad, and releasing, hiding the tab or
-losing window focus neutralises both pads immediately. The same deadzone and
-per-axis inversion from *Input tuning* apply. Touch input owns the
+Pointer events (delegated from the document, so the pads work even when
+NiceGUI mounts the console markup after the script loads) drive the pads;
+multi-touch works with one pointer per pad, the knob follows the finger
+inside the pad, and releasing, hiding the tab or losing window focus
+neutralises both pads immediately. A page loaded while Touch mode is already
+active renders the pads straight away. The same deadzone and per-axis
+inversion from *Input tuning* apply. Touch input owns the
 `ui:<client_id>` lease exactly like keyboard/gamepad input.
 
 **Touch lift-off behaviour** is configurable under *Input tuning → Touch
@@ -504,24 +507,39 @@ readouts, quadrants and a wider controls drawer on desktop monitors:
   no validated live frames are arriving (or after the stream stalls for 2 s),
   a simulated standby frame reading **NO LIVE FEED** is shown; the live feed
   fades in on top as soon as fresh frames return.
+- **Glassmorphism chrome** — every control surface (status pills, readout,
+  axis dock, drawer, buttons, toggles, touch pads, capture list, uploader,
+  toasts and dropdown menus) is frosted glass built from shared CSS tokens
+  (`backdrop-filter: blur(18px) saturate(1.65)` with sheen, edge highlight
+  and soft shadow), with an opaque fallback where `backdrop-filter` is
+  unsupported. No external fonts or CDN assets are used.
 - **Overlaid status** — translucent pills show the app title and current
-  control mode top-left, and receiver status, live video link FPS and gamepad
-  state top-right.
+  control mode + flight profile top-left, and the safety state
+  (`DISARMED` neutral/green, `ARMED` red), receiver status, live video link
+  FPS and gamepad state top-right. State is colour-coded: an armed pill turns
+  red, an amber link pill flags receiver/FPS loss, and session chips appear
+  on stage only while relevant (`REC` while recording, `Plugin: <name>` while
+  a plugin runs, amber `Input offline` when `/ws/ui` drops). Left and right
+  groups wrap independently and never overlap the centred readout.
 - **Numeric axes readout** — a centred pill at the top shows live `T / Y / P / R`
-  values (throttle, yaw, pitch, roll). Below 1000 px wide it drops onto a
+  values (throttle, yaw, pitch, roll). Below 1400 px wide it drops onto a
   second centred row under the status bar, and on narrow portrait phones it is
   hidden.
-- **Axis quadrants** — two translucent cross-hair boxes sit centred along the
-  bottom of the feed and show live stick intent: `Move · Roll / Pitch`
-  (WASD / right stick) and `Turn / Alt · Yaw / Throttle` (Q/E and R/F / left
-  stick). They scale with the screen on tablets and desktop and are hidden on
-  phones, where the numeric readout still gives stick feedback.
+- **Axis quadrants** — a unified frosted instrument dock sits centred along
+  the bottom of the feed with two HUD pads showing live stick intent:
+  emerald `Move · Roll / Pitch` (WASD / right stick) and sky
+  `Turn / Alt · Yaw / Throttle` (Q/E and R/F / left stick). Each pad has a
+  fading crosshair, centre reticle, four direction chevrons and a glowing
+  puck that travels 32% from centre and brightens with deflection magnitude
+  (kept fully inside the pad at full deflection). Hidden on phones, where
+  the numeric readout still gives stick feedback.
 - **Side-tucked controls** — a translucent handle on the right edge opens a
   glass controls drawer with a Keyboard/Gamepad/Touch mode toggle,
   **Safety** (Arm/Disarm + live preflight text and mode), an **ownership
   line** with **Take control** / **Release control** buttons, Takeoff/Land/
   E-Stop, Headless/Calibrate (plus **Flip** when `FLIP_ENABLED=true`), flight
-  profile selector, **Input tuning** (deadzone slider, per-axis invert
+  profile selector, a compact keyboard-shortcut legend derived from the
+  active bindings, **Input tuning** (deadzone slider, per-axis invert
   switches, ±15 yaw/roll/pitch trim sliders matching the stock finetune,
   key-binding selects, the Touch lift-off toggle and label — all persisted,
   with **Reset tuning** plus **Export/Import JSON**), **Video** toggle
@@ -530,13 +548,22 @@ readouts, quadrants and a wider controls drawer on desktop monitors:
   list with download and delete links, a **Diagnostics** panel (loop
   Hz/jitter, video fps/drop/clients/camera-type, enhancer per-stage timings,
   event counts + JSONL download) and a **Plugins** section showing the
-  running/countdown/last-abort status per plugin.
+  running/countdown/last-abort status per plugin. **Input tuning** and
+  **Diagnostics** are collapsible sections (closed by default) so the
+  everyday flight, video and capture controls stay near the top; plugin
+  buttons show their CamelCase names in full.
   Close it with ×, a tap on the dimmed backdrop, or Escape.
 - **Honest capture feedback** — Photo refuses to save from a stale stream
   ("Video stream is stale — photo not saved"), and stopping a recording
   reports the real outcome: failed recordings surface their error instead
   of a fake filename, short recordings label their FPS as *(estimated)*,
   and the record button flips to Stop while a session is active.
+- **Input link safety** — if `/ws/ui` disconnects, the console clears held
+  keys, touch pointers and queued commands, shows the amber **Input offline**
+  chip, and reconnects with backoff; the chip clears once the socket is back.
+  The drawer keeps its open/closed state across server-side status and mode
+  updates, and status pills use semantic colours from the shared emerald
+  palette (Quasar sliders, toggles and uploader follow the same theme).
 - **Touch & safe areas** — overlays fade to 95% opacity on phones and tablets,
   controls use ≥40 px touch targets and respect `env(safe-area-inset-*)` for
   notched phones in landscape.

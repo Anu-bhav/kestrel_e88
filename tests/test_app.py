@@ -148,7 +148,7 @@ def test_enhanced_stream_routes_are_registered() -> None:
 def test_websocket_control_roundtrip(client: TestClient) -> None:
     _go_live(client)
     assert client.post("/safety/arm").status_code == 200
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect("ws://localhost/ws") as ws:
         ws.send_json(
             {
                 "type": "axes",

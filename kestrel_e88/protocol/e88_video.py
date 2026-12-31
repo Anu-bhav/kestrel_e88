@@ -136,14 +136,16 @@ class E88VideoProtocolAdapter:
             return
         sock.settimeout(PROBE_TIMEOUT_S)
         try:
-            payload, _addr = sock.recvfrom(HEADER_LEN + 64)
+            # Read the full datagram: a non-probe first datagram is usually a
+            # video fragment and must reach the reassembler untruncated.
+            payload, _addr = sock.recvfrom(65535)
         except (TimeoutError, OSError):
             return
         finally:
             sock.settimeout(0.5)
         camera_type = self._classify_probe_reply(payload)
-        self.probe_reply = bytes(payload[:8])
         if camera_type:
+            self.probe_reply = bytes(payload)
             self.camera_type = camera_type
             logger.info(
                 "[e88-video] camera probe reply %s -> cameraType %d (%s)",

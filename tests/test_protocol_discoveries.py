@@ -14,6 +14,7 @@ import time
 import pytest
 
 from kestrel_e88.control.flight_controller import FlightController
+from kestrel_e88.control.strategies import DirectStrategy, LatchedThrottleStrategy
 from kestrel_e88.models.e88_rc import E88RcModel
 from kestrel_e88.protocol.e88_rc import (
     FLIP_TICKS,
@@ -214,28 +215,138 @@ def test_flip_pulses_reach_the_wire() -> None:
 
 
 # ------------------------------------------------------------------- trims
-def test_model_trims_apply_raw_byte_offsets() -> None:
+def test_model_trims_apply_at_packet_encoding_without_mutating_axes() -> None:
+    adapter = E88RcProtocolAdapter(drone_ip="127.0.0.1", control_port=0)
+    adapter.set_armed(True)
+    try:
+        model = E88RcModel()
+        model.set_strategy(DirectStrategy())
+        model.set_trims(yaw=15, roll=-15, pitch=15)
+        model.update(
+            0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+        )
+        # Model axes remain pure centred sticks; trims are encode-time only.
+        assert model.yaw == pytest.approx(128)
+        assert model.roll == pytest.approx(128)
+        assert model.pitch == pytest.approx(128)
+        # Throttle has no trim (stock app finetune is yaw/roll/pitch only).
+        assert model.throttle == pytest.approx(164)
+        packet = adapter.build_control_packet(model)
+        # roll 113->101, pitch 143->154, throttle 164->128, yaw 143->154
+        assert packet[1] == 101
+        assert packet[2] == 154
+        assert packet[3] == 128
+        assert packet[4] == 154
+
+        # Trims clamp at the ends of the stick range.
+        model.set_trims(yaw=100, roll=-100, pitch=0)
+        packet = adapter.build_control_packet(model)
+        assert packet[1] == 0 and packet[4] == 255
+
+        # Zero trims restore the neutral mapping.
+        model.set_trims(0, 0, 0)
+        packet = adapter.build_control_packet(model)
+        assert (packet[1], packet[2], packet[4]) == (128, 128, 128)
+    finally:
+        adapter.stop()
+
+
+def test_latched_strategy_trims_do_not_accumulate() -> None:
     model = E88RcModel()
-    model.set_trims(yaw=15, roll=-15, pitch=15)
-    model.set_strategy(__import__("kestrel_e88.control.strategies", fromlist=["DirectStrategy"]).DirectStrategy())
-    model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
-    # Direct centre 128 + trim: yaw 128+15=143, roll 128-15=113, pitch 128+15=143.
-    assert model.yaw == pytest.approx(143)
-    assert model.roll == pytest.approx(113)
-    assert model.pitch == pytest.approx(143)
-    # Throttle has no trim (stock app finetune is yaw/roll/pitch only).
-    assert model.throttle == pytest.approx(164)
+    model.set_strategy(LatchedThrottleStrategy())
+    model.set_trims(yaw=-5, roll=0, pitch=0)
+    yaws: list[float] = []
+    for _ in range(10):
+        model.update(
+            0.04, {"throttle": 0.0, "yaw": 1.0, "pitch": 0.0, "roll": 0.0}
+        )
+        yaws.append(model.yaw)
+    # Holding yaw right must ramp right even with a negative trim offset.
+    assert yaws == sorted(yaws)
+    assert yaws[0] > 128
+    assert yaws[-1] <= model.max_control_value
+    # Releasing the stick springs back exactly to centre, not past it.
+    for _ in range(100):
+        model.update(
+            0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
+        )
+    assert model.yaw == pytest.approx(128)
+    assert model.roll == pytest.approx(128)
+    assert model.pitch == pytest.approx(128)
 
-    # Trims clamp inside the safe stick range.
-    model.set_trims(yaw=100, roll=-100, pitch=0)
-    model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
-    assert model.yaw == pytest.approx(model.max_control_value)
-    assert model.roll == pytest.approx(model.min_control_value)
 
-    # Zero trims restore the neutral mapping.
-    model.set_trims(0, 0, 0)
-    model.update(0.04, {"throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
-    assert model.yaw == 128 and model.roll == 128 and model.pitch == 128
+# --------------------------------------------------- disarmed one-shot pulses
+class RecordingAdapter(E88RcProtocolAdapter):
+    """Real E88 encoder that records packets instead of sending them."""
+
+    def __init__(self) -> None:
+        super().__init__(drone_ip="127.0.0.1", control_port=0)
+        self.sent: list[bytes] = []
+
+    def send_control_packet(self, packet: bytes) -> bool:
+        self.sent.append(packet)
+        return True
+
+
+def _wait_for_packet(adapter: RecordingAdapter, predicate, timeout: float = 0.8) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(predicate(packet) for packet in list(adapter.sent)):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@pytest.mark.parametrize(
+    ("command", "flag"),
+    [("estop", 0x04), ("land", 0x02), ("calibrate", 0x80)],
+)
+def test_disarmed_one_shot_pulse_starts_on_next_tick(
+    monkeypatch, command: str, flag: int
+) -> None:
+    # A 10 s snap cadence means a delayed pulse would miss the test window.
+    monkeypatch.setattr(
+        "kestrel_e88.control.flight_controller.IDLE_SNAP_INTERVAL_S", 10.0
+    )
+    model = E88RcModel()
+    adapter = RecordingAdapter()
+    controller = FlightController(
+        model, adapter, update_rate=100.0, log_controls=False
+    )
+    controller.start()
+    try:
+        time.sleep(0.05)
+        adapter.sent.clear()
+        result = controller.try_command(command, source="ui")
+        assert result.accepted is True
+        assert controller.armed is False
+        assert adapter.armed is False
+        assert _wait_for_packet(adapter, lambda p: p[0] == 0x66 and p[5] & flag)
+    finally:
+        controller.stop()
+        adapter.stop()
+
+
+def test_estop_pulse_drains_then_idle_snap_resumes(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "kestrel_e88.control.flight_controller.IDLE_SNAP_INTERVAL_S", 0.1
+    )
+    model = E88RcModel()
+    adapter = RecordingAdapter()
+    controller = FlightController(
+        model, adapter, update_rate=100.0, log_controls=False
+    )
+    controller.arm(source="test")
+    controller.start()
+    try:
+        time.sleep(0.05)
+        adapter.sent.clear()
+        assert controller.try_command("estop", source="test").accepted is True
+        # 20 stop ticks at 100 Hz (~0.2 s) then the stock AA..55 idle packet.
+        assert _wait_for_packet(adapter, lambda p: p[0] == 0xAA, timeout=1.2)
+    finally:
+        controller.stop()
+        adapter.stop()
 
 
 # ------------------------------------------------------------- video commands
@@ -317,6 +428,53 @@ def test_camera_probe_absent_yields_unknown_and_frames_still_flow() -> None:
         frame = adapter.get_frame(timeout=2.0)
         assert frame is not None and frame.data == jpeg
         assert adapter.camera_type == 0
+    finally:
+        adapter.stop()
+        responder.stop()
+
+
+def test_camera_probe_does_not_truncate_first_frame_datagram() -> None:
+    import cv2
+    import numpy as np
+
+    frames: list[bytes] = []
+    for colour in ((40, 120, 220), (200, 60, 40)):
+        image = np.zeros((48, 64, 3), dtype=np.uint8)
+        image[:, :] = colour
+        ok, encoded = cv2.imencode(
+            ".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 70]
+        )
+        assert ok
+        frames.append(encoded.tobytes())
+    assert len(frames[0]) > 72  # larger than the old fixed probe buffer
+
+    class FrameResponder(_DroneResponder):
+        def _loop(self) -> None:
+            while not self._stop.is_set():
+                try:
+                    data, addr = self.sock.recvfrom(2048)
+                except OSError:
+                    continue
+                self.received.append(data)
+                if data.startswith(b"Bv"):
+                    for frame in frames:
+                        self.sock.sendto(frame, addr)
+                        time.sleep(0.02)
+
+    responder = FrameResponder(None)
+    responder.start()
+    adapter = _make_adapter(responder.sock.getsockname()[1])
+    try:
+        adapter.start()
+        received: list[bytes] = []
+        deadline = time.monotonic() + 2.0
+        while len(received) < 2 and time.monotonic() < deadline:
+            frame = adapter.get_frame(timeout=0.5)
+            if frame is not None:
+                received.append(frame.data)
+        assert received == frames
+        assert adapter.camera_type == 0
+        assert adapter.probe_reply is None
     finally:
         adapter.stop()
         responder.stop()

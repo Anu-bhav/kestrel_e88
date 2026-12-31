@@ -35,8 +35,8 @@ If `node_modules` is ever missing: `cd scratch && npm install`.
 
 | Script group | Expected server |
 |--------------|-----------------|
-| `kestrel_ui_check.js`, `kestrel_e2e.js`, `dom_check.js`, `inspect_dom.js`, `layout_check.js`, `live_audit.js`, `live_check.js`, `fallback_check.js`, `redesign_audit.js`, `baseline_audit.js`, `standby_desktop.js`, `diag_live.js` | Isolated test server on `http://localhost:8001` |
-| `adaptive_audit.js`, `center_audit.js`, `measure_layout.js`, `desktop_actual.js`, `capture_readme*.js` | Live server on `http://127.0.0.1:8000` |
+| `kestrel_ui_check.js`, `kestrel_e2e.js`, `dom_check.js`, `inspect_dom.js`, `layout_check.js`, `live_audit.js`, `live_check.js`, `fallback_check.js`, `redesign_audit.js`, `baseline_audit.js`, `standby_desktop.js`, `diag_live.js`, `verify_polish.js`, `layout_pills.js`, `shot_glass.js`, `shot_glass_detail.js`, `shot_pills.js`, `audit_current.js`, `inspect_menu.js`, `inspect_theme.js` | Isolated test server on `http://localhost:8001` |
+| `adaptive_audit.js`, `center_audit.js`, `measure_layout.js`, `desktop_actual.js`, `capture_readme*.js`, `inspect_controls.js` | Live server on `http://127.0.0.1:8000` |
 | `ps4_e2e.js` | Old `e88pilot` dev server on `:5173` / `:8000` (reference only) |
 
 Isolated server (WSL, repo root `/home/anon/kestrel_e88`):
@@ -66,6 +66,10 @@ same backend control state / input mode.
 | `kestrel_ui_check.js` | Main UI check on `:8001` (raw default feed, Raw/Enhanced toggle, status pills, axis quadrants, keyboard axes, drawer, Photo, errors) |
 | `video_mode_check.js` | Focused raw-default and Video toggle check (lazy enhancement while raw, Enhanced opt-in stats, desktop + phone-landscape drawer scroll, reload keeps raw, raw endpoint sanity) |
 | `kestrel_e2e.js` | Injected PS4 gamepad end-to-end check on `:8001` |
+| `verify_polish.js` | Cockpit polish + glassmorphism check on `:8001`: themed Quasar controls, collapsible sections, semantic pills, on-stage chips, glass blur, axis dock markup, touch pads, drawer focus/inert, `/ws/ui` offline warning |
+| `layout_pills.js` | Status pill / readout overlap audit at 13 viewports × calm/all-chips on `:8001` |
+| `shot_glass.js`, `shot_glass_detail.js` | Glassmorphism + axis dock screenshots (`glass-*.png`, `detail-*.png` at DPR 2) from `:8001` |
+| `audit_current.js`, `shot_pills.js`, `inspect_controls.js`, `inspect_menu.js`, `inspect_theme.js` | Exploratory cockpit layout, pill, uploader/menu and theme inspection scripts |
 | `standby_desktop.js` | Standby-frame check at 2560/1920/phone-landscape when no drone is streaming |
 | `live_check.js` / `fallback_check.js` | Live-feed layout fit and stall/fallback behaviour |
 | `adaptive_audit.js` | 8-viewport desktop/tablet/phone responsive layout + screenshots |

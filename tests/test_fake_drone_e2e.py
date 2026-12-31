@@ -257,7 +257,7 @@ def test_full_flight_scenario_against_fake_drone(fake_drone: FakeE88Drone) -> No
 
         # 3. Takeoff over the control WebSocket; a real client keeps pushing
         #    axes, so the lease stays alive and the drone holds hover.
-        with client.websocket_connect("/ws") as ws:
+        with client.websocket_connect("ws://localhost/ws") as ws:
             takeoff_base = len(fake_drone.snapshot()[0])
             ws.send_json({"type": "takeoff"})
             _wait_for(
@@ -356,7 +356,7 @@ def test_full_flight_scenario_against_fake_drone(fake_drone: FakeE88Drone) -> No
 
         # 9. /ws/ui stores snapshots per client and releases on disconnect.
         assert client.post("/safety/disarm").status_code == 200
-        with client.websocket_connect("/ws/ui") as ui_ws:
+        with client.websocket_connect("ws://localhost/ws/ui") as ui_ws:
             ui_ws.send_json({"client_id": "e2e-tab", "keys": ["w"], "seq": 1})
             _wait_for(
                 lambda: core.ui_input.client_count() == 1,

@@ -167,58 +167,75 @@
     }
     const knob = pad.querySelector(".touch-knob");
     if (knob) {
-      knob.style.transform = `translate(calc(-50% + ${x * 34}%), calc(-50% - ${y * 34}%))`;
+      knob.style.transform = `translate(calc(-50% + ${x * 62}%), calc(-50% - ${y * 62}%))`;
     }
     state.touch.active = Boolean(
       Object.keys(state.touchPointers).length > 0 || state.touch.left_x || state.touch.right_x
     );
   }
 
-  function attachPad(pad) {
-    const side = pad.dataset.pad;
-    if (!side) return;
+  function sideForPointer(pointerId) {
+    for (const side of Object.keys(state.touchPointers)) {
+      if (state.touchPointers[side] === pointerId) return side;
+    }
+    return null;
+  }
 
-    function release(event) {
-      if (state.touchPointers[side] !== event.pointerId) return;
-      delete state.touchPointers[side];
-      if (side === "left") {
-        state.touch.left_x = 0;
-        state.touch.left_y = 0;
-      } else {
-        state.touch.right_x = 0;
-        state.touch.right_y = 0;
-      }
+  function releaseTouchPointer(side, pointerId, pad) {
+    if (state.touchPointers[side] !== pointerId) return;
+    delete state.touchPointers[side];
+    if (side === "left") {
+      state.touch.left_x = 0;
+      state.touch.left_y = 0;
+    } else {
+      state.touch.right_x = 0;
+      state.touch.right_y = 0;
+    }
+    if (pad) {
       pad.classList.remove("active");
       const knob = pad.querySelector(".touch-knob");
       if (knob) knob.style.transform = "translate(-50%, -50%)";
-      state.touch.active = Object.keys(state.touchPointers).length > 0;
     }
-
-    pad.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      state.touchPointers[side] = event.pointerId;
-      pad.classList.add("active");
-      try {
-        pad.setPointerCapture(event.pointerId);
-      } catch (_err) {
-        /* pointer capture is best-effort */
-      }
-      updateTouchFromPointer(pad, event);
-    });
-    pad.addEventListener("pointermove", (event) => {
-      if (state.touchPointers[side] !== event.pointerId) return;
-      event.preventDefault();
-      updateTouchFromPointer(pad, event);
-    });
-    pad.addEventListener("pointerup", release);
-    pad.addEventListener("pointercancel", release);
-    pad.addEventListener("lostpointercapture", release);
+    state.touch.active = Object.keys(state.touchPointers).length > 0;
   }
 
-  for (const side of Object.keys(padIds)) {
+  // NiceGUI mounts the console markup after this script runs, so touch input
+  // is delegated from the document instead of bound eagerly to missing nodes.
+  document.addEventListener("pointerdown", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const pad = target ? target.closest(".touch-pad") : null;
+    if (!pad) return;
+    const side = pad.dataset.pad;
+    if (!side || !(side in padIds)) return;
+    event.preventDefault();
+    state.touchPointers[side] = event.pointerId;
+    pad.classList.add("active");
+    try {
+      pad.setPointerCapture(event.pointerId);
+    } catch (_err) {
+      /* pointer capture is best-effort */
+    }
+    updateTouchFromPointer(pad, event);
+  });
+
+  document.addEventListener("pointermove", (event) => {
+    const side = sideForPointer(event.pointerId);
+    if (!side) return;
     const pad = document.getElementById(padIds[side]);
-    if (pad) attachPad(pad);
+    if (!pad) return;
+    event.preventDefault();
+    updateTouchFromPointer(pad, event);
+  });
+
+  function endTouchPointer(event) {
+    const side = sideForPointer(event.pointerId);
+    if (!side) return;
+    releaseTouchPointer(side, event.pointerId, document.getElementById(padIds[side]));
   }
+
+  document.addEventListener("pointerup", endTouchPointer);
+  document.addEventListener("pointercancel", endTouchPointer);
+  document.addEventListener("lostpointercapture", endTouchPointer);
 
   // ------------------------------------------------------------- gamepads --
   function readGamepads() {
@@ -326,6 +343,10 @@
     state.sendTimer = window.setTimeout(tick, 0);
   }
 
+  function setInputLinkOffline(offline) {
+    document.documentElement.classList.toggle("input-offline", offline);
+  }
+
   function connect() {
     if (
       state.ws &&
@@ -338,17 +359,23 @@
     try {
       ws = new WebSocket(wsUrl());
     } catch (_err) {
+      setInputLinkOffline(true);
       scheduleReconnect();
       return;
     }
     state.ws = ws;
     ws.addEventListener("open", () => {
       state.reconnectDelay = 500;
+      setInputLinkOffline(false);
       fetchInputConfig();
       sendSnapshot();
     });
     ws.addEventListener("close", () => {
       if (state.ws === ws) state.ws = null;
+      // Drop stale stick/command intent; a reconnect must start from neutral.
+      resetInputs();
+      state.commands.length = 0;
+      setInputLinkOffline(true);
       scheduleReconnect();
     });
     ws.addEventListener("error", () => {

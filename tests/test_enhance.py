@@ -254,6 +254,21 @@ def test_performance_monitor_tracks_mean_p95_and_fps() -> None:
     assert stats["processing_fps"] == pytest.approx(1000.0 / 21.0, abs=0.1)
 
 
+def test_performance_monitor_fps_ignores_idle_gaps_between_viewers() -> None:
+    monitor = PerformanceMonitor(window=100)
+    # First viewer: a short burst at 25 fps.
+    for index in range(10):
+        start = 0.04 * index
+        monitor.record(start, start + 0.015)
+    # Idle gap of ten minutes, then a second viewer at 25 fps.
+    for index in range(10):
+        start = 600.0 + 0.04 * index
+        monitor.record(start, start + 0.015)
+    stats = monitor.stats()
+    assert stats["samples"] == 20
+    assert stats["processing_fps"] == pytest.approx(25.0, abs=0.1)
+
+
 def test_pipeline_publishes_raw_and_enhanced_streams_separately() -> None:
     async def scenario() -> None:
         receiver = SimpleNamespace(frame_queue=queue.Queue())

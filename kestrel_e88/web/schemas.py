@@ -53,6 +53,7 @@ class CommandMessage(_StrictModel):
         "emergency_stop",
         "calibrate",
         "toggle_headless",
+        "flip",
         "arm",
         "disarm",
         "ping",

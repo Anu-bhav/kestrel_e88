@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 import uuid
 from typing import Any, Literal
@@ -51,6 +52,28 @@ ACTION_LABELS = {
     "throttle_up": "Throttle up",
     "throttle_down": "Throttle down",
 }
+SHORTCUT_KEY_LABELS = {
+    "ArrowUp": "↑",
+    "ArrowDown": "↓",
+    "ArrowLeft": "←",
+    "ArrowRight": "→",
+}
+
+
+def _shortcut_text(config: InputConfig) -> str:
+    """Compact keyboard legend derived from the active key bindings."""
+
+    def key(action: str) -> str:
+        keys = config.key_bindings.get(action) or []
+        raw = keys[0] if keys else "?"
+        return SHORTCUT_KEY_LABELS.get(raw, raw.upper() if len(raw) == 1 else raw)
+
+    return (
+        f"Move {key('pitch_up')}{key('roll_left')}{key('pitch_down')}{key('roll_right')}"
+        f" · Yaw {key('yaw_left')}/{key('yaw_right')}"
+        f" · Throttle {key('throttle_up')}/{key('throttle_down')}"
+        " · Space E-Stop"
+    )
 
 
 def _axes_text(axes: dict[str, float]) -> str:
@@ -140,14 +163,26 @@ def recording_stop_message(
     )
 
 
-def _axis_box_html(x: float, y: float) -> str:
-    """One cross-hair box with a dot at (x, y), both clamped to -1..+1."""
+def _axis_box_html(x: float, y: float, kind: str = "move") -> str:
+    """One HUD pad with a dot at (x, y), both clamped to -1..+1.
+
+    ``kind`` selects the accent tint (``move`` = emerald, ``turn`` = sky) and
+    ``--axis-mag`` scales the dot's glow with stick deflection.
+    """
     x = clamp_axis(x)
     y = clamp_axis(y)
-    left = 50.0 + x * 40.0
-    top = 50.0 - y * 40.0
+    # 32% travel keeps the glowing puck (and its halo ring) inside the pad's
+    # rounded corners even at full diagonal deflection.
+    left = 50.0 + x * 32.0
+    top = 50.0 - y * 32.0
+    mag = min(1.0, math.hypot(x, y))
     return (
-        '<div class="axis-box">'
+        f'<div class="axis-box axis-box--{kind}" style="--axis-mag:{mag:.2f}">'
+        '<span class="axis-chevron axis-chevron--n"></span>'
+        '<span class="axis-chevron axis-chevron--e"></span>'
+        '<span class="axis-chevron axis-chevron--s"></span>'
+        '<span class="axis-chevron axis-chevron--w"></span>'
+        '<span class="axis-ring"></span>'
         f'<div class="axis-dot" style="left:{left:.1f}%;top:{top:.1f}%"></div>'
         "</div>"
     )
@@ -158,11 +193,11 @@ def _axis_pair_html(axes: dict[str, float]) -> str:
     return (
         '<div class="axis-pair">'
         '<div class="axis-unit">'
-        f'{_axis_box_html(axes["roll"], axes["pitch"])}'
+        f'{_axis_box_html(axes["roll"], axes["pitch"], "move")}'
         '<span class="axis-caption">Move · Roll / Pitch</span>'
         "</div>"
         '<div class="axis-unit">'
-        f'{_axis_box_html(axes["yaw"], axes["throttle"])}'
+        f'{_axis_box_html(axes["yaw"], axes["throttle"], "turn")}'
         '<span class="axis-caption">Turn / Alt · Yaw / Throttle</span>'
         "</div>"
         "</div>"
@@ -228,6 +263,10 @@ def _render_console(core: Any) -> None:
         "input_config": initial_config,
         "profile": initial_config.profile,
         "armed": False,
+        "armed_ui": None,
+        "ready_ui": None,
+        "link_warn_ui": None,
+        "plugins_ui": (),
         "updating_ui": False,
         "status_tick": 0,
         "captures_cache": None,
@@ -265,10 +304,15 @@ def _render_console(core: Any) -> None:
             mode_toggle.value = input_state.mode
         finally:
             state["updating_ui"] = False
-        if input_state.mode == "touch":
-            console_root.classes(add="touch-mode")
-        else:
-            console_root.classes(remove="touch-mode")
+        # Toggle in the browser so NiceGUI never rewrites console-root's class
+        # attribute and drops the client-managed "panel-open" drawer state.
+        touch_mode = "true" if input_state.mode == "touch" else "false"
+        background_tasks.create(
+            ui.run_javascript(
+                "document.querySelector('.console-root')"
+                f"?.classList.toggle('touch-mode', {touch_mode});"
+            )
+        )
 
     def release_lease(*, keep_hover: bool = False) -> None:
         input_state.release_lease(keep_hover=keep_hover)
@@ -303,6 +347,7 @@ def _render_console(core: Any) -> None:
         finally:
             state["updating_ui"] = False
         show_text(touch_release_label, touch_release_text(cfg), "touch-release")
+        show_text(shortcut_label, _shortcut_text(cfg), "shortcut-legend")
 
     def apply_config_changes(changes: dict[str, Any]) -> None:
         data = state["input_config"].model_dump()
@@ -565,7 +610,10 @@ def _render_console(core: Any) -> None:
         render_axes()
         update_status()
 
-    with ui.element("div").classes("console-root") as console_root:
+    root_classes = (
+        "console-root touch-mode" if input_state.mode == "touch" else "console-root"
+    )
+    with ui.element("div").classes(root_classes):
         with ui.element("div").classes("media-column") as media_column:
             # Simulated frame is shown until validated live frames arrive; the
             # live /mjpeg image then fades in on top and the placeholder hides.
@@ -581,9 +629,20 @@ def _render_console(core: Any) -> None:
                 with ui.element("div").classes("status-left"):
                     ui.label("Kestrel E88").classes("brand")
                     status_mode_label = ui.label("").classes("status-pill mode-pill")
+                    status_rec_label = ui.label("REC").classes(
+                        "status-pill aux-pill rec-pill"
+                    ).props('role="status" aria-label="Recording in progress"')
+                    status_plugin_label = ui.label("").classes(
+                        "status-pill aux-pill plugin-pill"
+                    ).props('role="status"')
+                with ui.element("div").classes("status-center"):
+                    axes_label = ui.label("").classes("axes-readout")
                 with ui.element("div").classes("status-right"):
-                    status_safety_label = ui.label("").classes(
+                    status_safety_label = ui.label("DISARMED").classes(
                         "status-pill safety-pill"
+                    ).props('role="status" aria-live="polite"')
+                    ui.label("Input offline").classes("status-pill input-pill").props(
+                        'role="status"'
                     )
                     status_link_label = ui.label("").classes("status-pill link-pill")
                     status_gamepad_label = ui.label("").classes(
@@ -592,13 +651,14 @@ def _render_console(core: Any) -> None:
             axis_indicators = ui.html(
                 _axis_pair_html(input_state.display_axes), sanitize=False
             ).classes("axis-overlay")
-            axes_label = ui.label("").classes("axes-readout")
             ui.html(
-                '<div class="touch-pads" aria-hidden="true">'
-                '<div class="touch-pad" id="touch-left" data-pad="left">'
+                '<div class="touch-pads" role="group" aria-label="Touch joysticks">'
+                '<div class="touch-pad" id="touch-left" data-pad="left" '
+                'role="group" aria-label="Yaw and throttle joystick">'
                 '<div class="touch-knob"></div>'
                 '<span class="touch-caption">Yaw / Throttle</span></div>'
-                '<div class="touch-pad" id="touch-right" data-pad="right">'
+                '<div class="touch-pad" id="touch-right" data-pad="right" '
+                'role="group" aria-label="Roll and pitch joystick">'
                 '<div class="touch-knob"></div>'
                 '<span class="touch-caption">Roll / Pitch</span></div>'
                 "</div>",
@@ -646,6 +706,8 @@ def _render_console(core: Any) -> None:
                     _action_button(
                         "Release control", release_control, "release-control-btn"
                     )
+                shortcut_label = ui.label("").classes("shortcut-legend")
+                show_text(shortcut_label, _shortcut_text(initial_config), "shortcut-legend")
 
             with ui.element("section").classes("panel-section"):
                 ui.label("Flight").classes("section-label")
@@ -713,8 +775,9 @@ def _render_console(core: Any) -> None:
                                 lambda name=plugin_name: toggle_plugin(name),
                             )
 
-            with ui.element("section").classes("panel-section"):
-                ui.label("Input tuning").classes("section-label")
+            with ui.element("details").classes("panel-section collapsible"):
+                with ui.element("summary").classes("section-label collapsible-summary"):
+                    ui.label("Input tuning")
                 deadzone_label = ui.label(
                     f"Deadzone: {initial_config.deadzone:.2f}"
                 ).classes("tuning-label")
@@ -789,8 +852,9 @@ def _render_console(core: Any) -> None:
                     max_file_size=64 * 1024,
                 ).classes("tuning-upload").props('accept=".json,application/json" flat dense')
 
-            with ui.element("section").classes("panel-section"):
-                ui.label("Diagnostics").classes("section-label")
+            with ui.element("details").classes("panel-section collapsible"):
+                with ui.element("summary").classes("section-label collapsible-summary"):
+                    ui.label("Diagnostics")
                 diag_loop_label = ui.label("").classes("diag-line")
                 diag_video_label = ui.label("").classes("diag-line")
                 diag_enhance_label = ui.label("").classes("diag-line")
@@ -839,18 +903,26 @@ def _render_console(core: Any) -> None:
         profile_label = str(state["profile"]).title()
         show_text(
             status_mode_label,
-            f"{mode_label} · {profile_label} · {'ARMED' if armed else 'DISARMED'}",
+            f"{mode_label} · {profile_label}",
             "mode",
         )
         adapter = core.receiver.protocol
         link = adapter.get_stats() if adapter is not None else {}
         fps = link.get("fps", 0.0)
+        receiver_up = core.receiver.is_running()
         show_text(
             status_link_label,
-            f"Receiver: {'up' if core.receiver.is_running() else 'down'}"
+            f"Receiver: {'up' if receiver_up else 'down'}"
             f" | Video: {fps} fps",
             "link",
         )
+        link_warn = not receiver_up or fps <= 0
+        if link_warn != state["link_warn_ui"]:
+            state["link_warn_ui"] = link_warn
+            if link_warn:
+                status_link_label.classes(add="is-warn")
+            else:
+                status_link_label.classes(remove="is-warn")
         if input_state.gamepad_connected:
             show_text(
                 status_gamepad_label,
@@ -862,6 +934,20 @@ def _render_console(core: Any) -> None:
         show_text(owner_label, input_state.ownership_text(), "owner")
 
         preflight = core.preflight()
+        ready = (not armed) and bool(preflight["ready"])
+        if armed != state["armed_ui"] or ready != state["ready_ui"]:
+            state["armed_ui"] = armed
+            state["ready_ui"] = ready
+            if armed:
+                status_safety_label.classes(add="is-armed", remove="is-ready")
+                safety_label.classes(add="is-armed")
+            else:
+                status_safety_label.classes(remove="is-armed")
+                safety_label.classes(remove="is-armed")
+                if ready:
+                    status_safety_label.classes(add="is-ready")
+                else:
+                    status_safety_label.classes(remove="is-ready")
         show_text(
             safety_label,
             "Armed" if armed else "Disarmed",
@@ -894,10 +980,23 @@ def _render_console(core: Any) -> None:
             state["recording"] = recording
             if recording:
                 record_button.classes(add="recording")
+                status_rec_label.classes(add="is-active")
             else:
                 record_button.classes(remove="recording")
+                status_rec_label.classes(remove="is-active")
 
         running_plugins = set(core.plugins.running()) if core.plugins is not None else set()
+        plugin_names = tuple(sorted(running_plugins))
+        if plugin_names != state["plugins_ui"]:
+            state["plugins_ui"] = plugin_names
+            if plugin_names:
+                pill_text = "Plugin: " + plugin_names[0]
+                if len(plugin_names) > 1:
+                    pill_text += f" +{len(plugin_names) - 1}"
+                show_text(status_plugin_label, pill_text, "plugin-pill")
+                status_plugin_label.classes(add="is-active")
+            else:
+                status_plugin_label.classes(remove="is-active")
         for plugin_name, button in state["plugin_buttons"].items():
             show_text(
                 button,

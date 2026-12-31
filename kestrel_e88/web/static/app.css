@@ -6,12 +6,58 @@
   color-scheme: dark;
   --ink: #e5e7eb;
   --muted: #94a3b8;
-  --glass: rgba(4, 10, 20, 0.55);
-  --glass-strong: rgba(6, 13, 24, 0.82);
-  --line: rgba(148, 163, 184, 0.22);
-  --line-strong: rgba(226, 232, 240, 0.38);
+  /* Glassmorphism surface system: tinted translucent glass with a specular
+     top-left sheen, bright hairline edge and soft layered shadow. */
+  --glass: rgba(9, 17, 32, 0.46);
+  --glass-strong: rgba(8, 15, 29, 0.66);
+  --glass-fill: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.17) 0%,
+      rgba(255, 255, 255, 0.055) 30%,
+      rgba(255, 255, 255, 0) 56%
+    ),
+    rgba(9, 17, 32, 0.48);
+  --glass-fill-hover: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.22) 0%,
+      rgba(255, 255, 255, 0.07) 30%,
+      rgba(255, 255, 255, 0) 56%
+    ),
+    rgba(13, 24, 44, 0.56);
+  --glass-edge: rgba(255, 255, 255, 0.18);
+  --glass-edge-soft: rgba(255, 255, 255, 0.1);
+  --glass-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.045);
+  --glass-sheen-strong: inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --glass-shadow: 0 10px 28px rgba(2, 6, 16, 0.42),
+    0 2px 6px rgba(2, 6, 16, 0.3);
+  --glass-blur: blur(18px) saturate(165%);
+  --glass-blur-soft: blur(12px) saturate(150%);
+  /* Specular top-left sheen for glass keys/rows inside the drawer. */
+  --key-sheen: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.05) 36%,
+    rgba(255, 255, 255, 0) 62%
+  );
+  --key-sheen-hover: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.07) 36%,
+    rgba(255, 255, 255, 0) 62%
+  );
+  --key-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.025), 0 4px 10px rgba(2, 6, 16, 0.24);
+  --line: rgba(255, 255, 255, 0.14);
+  --line-strong: rgba(255, 255, 255, 0.26);
   --accent: #34d399;
+  --accent-soft: rgba(52, 211, 153, 0.2);
+  --accent-glow: rgba(52, 211, 153, 0.55);
   --danger: #ef4444;
+  --warn: #fbbf24;
+  --section-gap: clamp(6px, 0.65vmin, 11px);
   --drawer-ease: cubic-bezier(0.22, 0.8, 0.24, 1);
   --chrome-opacity: 1;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -41,6 +87,19 @@ body {
   color: var(--ink);
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Match Quasar's palette to the cockpit's emerald accent. NiceGUI writes its
+   default blue palette inline on <body>, so these need !important. */
+body,
+.console-root {
+  --q-primary: #34d399 !important;
+  --q-secondary: #2dd4bf !important;
+  --q-accent: #38bdf8 !important;
+  --q-positive: #34d399 !important;
+  --q-negative: #f87171 !important;
+  --q-info: #38bdf8 !important;
+  --q-warning: #fbbf24 !important;
 }
 
 #app {
@@ -120,6 +179,22 @@ body {
   opacity: 0;
 }
 
+/* Soft top/bottom scrim keeps the glass chrome legible over bright frames. */
+.media-column::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgba(2, 6, 12, 0.4),
+    rgba(2, 6, 12, 0) 13%,
+    rgba(2, 6, 12, 0) 78%,
+    rgba(2, 6, 12, 0.42)
+  );
+}
+
 /* ------------------------------------------------------- status overlay -- */
 
 .status-overlay {
@@ -128,10 +203,12 @@ body {
   left: 0;
   right: 0;
   z-index: 4;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: clamp(6px, 0.6vw, 12px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-areas: "left center right";
+  align-items: start;
+  column-gap: clamp(6px, 0.6vw, 12px);
+  row-gap: clamp(4px, 0.5vw, 8px);
   padding: calc(clamp(8px, 0.8vw + 1px, 16px) + var(--safe-top))
     calc(clamp(12px, 1.1vw + 2px, 24px) + var(--safe-right)) 0
     calc(clamp(12px, 1.1vw + 2px, 24px) + var(--safe-left));
@@ -143,14 +220,28 @@ body {
 .status-left,
 .status-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: clamp(6px, 0.65vw, 12px);
+  row-gap: clamp(4px, 0.4vw, 8px);
   min-width: 0;
 }
 
+.status-left {
+  grid-area: left;
+  justify-content: flex-start;
+}
+
 .status-right {
-  flex-wrap: wrap;
+  grid-area: right;
   justify-content: flex-end;
+}
+
+.status-center {
+  grid-area: center;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
 }
 
 .brand {
@@ -167,16 +258,20 @@ body {
   align-items: center;
   gap: clamp(4px, 0.4vw, 8px);
   padding: clamp(4px, 0.35vw + 1px, 8px) clamp(9px, 0.75vw + 2px, 16px);
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-edge);
   border-radius: 999px;
-  background: var(--glass);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: #cbd5e1;
+  background: var(--glass-fill);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  color: #e2e8f0;
   font-size: var(--pill-font);
   line-height: 1.2;
   letter-spacing: 0.01em;
   white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(2, 6, 16, 0.55);
+  box-shadow: var(--glass-sheen), var(--glass-shadow);
+  transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .mode-pill::before {
@@ -189,8 +284,120 @@ body {
   flex: none;
 }
 
+/* Status punctuation dots shared by state and auxiliary pills. */
+.rec-pill::before,
+.plugin-pill::before,
+.input-pill::before,
+.link-pill::before,
+.safety-pill::before {
+  content: "";
+  width: clamp(6px, 0.45vw, 10px);
+  height: clamp(6px, 0.45vw, 10px);
+  border-radius: 999px;
+  flex: none;
+  background: var(--muted);
+}
+
 .gamepad-pill:empty {
   display: none;
+}
+
+/* On-stage session chips: hidden until relevant so the video stays calm. */
+.aux-pill {
+  display: none;
+}
+
+.aux-pill.is-active {
+  display: inline-flex;
+}
+
+.rec-pill {
+  border-color: rgba(252, 165, 165, 0.52);
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(127, 29, 29, 0.56);
+  color: #fee2e2;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  box-shadow: var(--glass-sheen), 0 6px 20px rgba(239, 68, 68, 0.24),
+    0 2px 6px rgba(2, 6, 16, 0.3);
+}
+
+.rec-pill::before {
+  background: #f87171;
+  box-shadow: 0 0 8px rgba(248, 113, 113, 0.9);
+}
+
+.plugin-pill {
+  border-color: rgba(125, 211, 252, 0.44);
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(8, 47, 73, 0.54);
+  color: #e0f2fe;
+  box-shadow: var(--glass-sheen), 0 6px 20px rgba(56, 189, 248, 0.18),
+    0 2px 6px rgba(2, 6, 16, 0.3);
+}
+
+.plugin-pill::before {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+}
+
+.input-pill {
+  display: none;
+  border-color: rgba(252, 211, 77, 0.55);
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(120, 53, 15, 0.6);
+  color: #fef3c7;
+  font-weight: 600;
+  box-shadow: var(--glass-sheen), 0 6px 20px rgba(251, 191, 36, 0.2),
+    0 2px 6px rgba(2, 6, 16, 0.3);
+}
+
+.input-pill::before {
+  background: var(--warn);
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+html.input-offline .input-pill {
+  display: inline-flex;
+}
+
+.link-pill::before {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+.link-pill.is-warn {
+  border-color: rgba(252, 211, 77, 0.5);
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(120, 53, 15, 0.5);
+  color: #fde68a;
+  box-shadow: var(--glass-sheen), 0 6px 20px rgba(251, 191, 36, 0.18),
+    0 2px 6px rgba(2, 6, 16, 0.3);
+}
+
+.link-pill.is-warn::before {
+  background: var(--warn);
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.8);
 }
 
 /* -------------------------------------------- axis quadrants + readout -- */
@@ -206,97 +413,245 @@ body {
   transition: opacity 0.25s ease;
 }
 
+/* One frosted instrument dock holds both HUD pads over the video. */
 .axis-pair {
   display: flex;
   align-items: flex-start;
-  gap: clamp(8px, 1.6vmin, 24px);
+  gap: clamp(10px, 1.8vmin, 22px);
+  padding: clamp(7px, 0.75vmin, 12px) clamp(10px, 1.05vmin, 16px)
+    clamp(8px, 0.85vmin, 13px);
+  border: 1px solid var(--glass-edge);
+  border-radius: clamp(16px, 1.7vmin, 26px);
+  background: var(--glass-fill);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-sheen), var(--glass-shadow);
 }
 
 /* Equal-width columns (wide enough for the longer caption) keep the two
-   boxes symmetric about the middle of the screen. */
+   pads symmetric about the middle of the screen. */
 .axis-unit {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: clamp(3px, 0.4vmin, 6px);
+  gap: clamp(4px, 0.55vmin, 8px);
   min-width: 15.6em;
   font-size: var(--caption-font);
 }
 
+/* Instrument pad: frosted inset tile with an accent glow that follows the
+   stick (move = emerald, turn/alt = sky). */
 .axis-box {
+  --axis-rgb: 52, 211, 153;
+  --axis-bright-rgb: 110, 231, 183;
+  --axis-pale-rgb: 167, 243, 208;
   position: relative;
-  width: clamp(48px, 8vmin, 120px);
-  height: clamp(48px, 8vmin, 120px);
-  border: 1px solid var(--line-strong);
-  border-radius: clamp(4px, 0.5vmin, 9px);
-  background: rgba(3, 8, 18, 0.3);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  width: clamp(50px, 8.4vmin, 124px);
+  height: clamp(50px, 8.4vmin, 124px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 26%;
+  background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.035) 34%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    radial-gradient(
+      circle at 50% 50%,
+      rgba(var(--axis-rgb), 0.1),
+      rgba(var(--axis-rgb), 0) 64%
+    ),
+    rgba(4, 10, 21, 0.52);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.035),
+    inset 0 -10px 20px rgba(2, 6, 16, 0.38), 0 4px 14px rgba(2, 6, 16, 0.32);
   overflow: hidden;
 }
 
+.axis-box--turn {
+  --axis-rgb: 56, 189, 248;
+  --axis-bright-rgb: 125, 211, 252;
+  --axis-pale-rgb: 186, 230, 253;
+}
+
+/* Crosshair hairlines fade out toward the pad edges. */
 .axis-box::before,
 .axis-box::after {
   content: "";
   position: absolute;
-  background: rgba(203, 213, 225, 0.28);
+  pointer-events: none;
 }
 
 .axis-box::before {
-  left: 0;
-  right: 0;
+  left: 6%;
+  right: 6%;
   top: 50%;
   height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(226, 232, 240, 0) 0%,
+    rgba(226, 232, 240, 0.3) 18%,
+    rgba(226, 232, 240, 0.3) 82%,
+    rgba(226, 232, 240, 0) 100%
+  );
+  transform: translateY(-50%);
 }
 
 .axis-box::after {
-  top: 0;
-  bottom: 0;
+  top: 6%;
+  bottom: 6%;
   left: 50%;
   width: 1px;
+  background: linear-gradient(
+    180deg,
+    rgba(226, 232, 240, 0) 0%,
+    rgba(226, 232, 240, 0.3) 18%,
+    rgba(226, 232, 240, 0.3) 82%,
+    rgba(226, 232, 240, 0) 100%
+  );
+  transform: translateX(-50%);
 }
 
+/* Neutral centre reticle. */
+.axis-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24%;
+  height: 24%;
+  border: 1px solid rgba(226, 232, 240, 0.26);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(2, 6, 16, 0.18);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* Tiny axis-direction chevrons on the four edges of each pad. */
+.axis-chevron {
+  position: absolute;
+  width: clamp(5px, 0.6vmin, 9px);
+  height: clamp(5px, 0.6vmin, 9px);
+  background: rgba(226, 232, 240, 0.6);
+  clip-path: polygon(50% 0, 100% 100%, 50% 68%, 0 100%);
+  pointer-events: none;
+}
+
+.axis-chevron--n {
+  top: 6%;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.axis-chevron--s {
+  bottom: 6%;
+  left: 50%;
+  transform: translateX(-50%) rotate(180deg);
+}
+
+.axis-chevron--w {
+  left: 6%;
+  top: 50%;
+  transform: translateY(-50%) rotate(-90deg);
+}
+
+.axis-chevron--e {
+  right: 6%;
+  top: 50%;
+  transform: translateY(-50%) rotate(90deg);
+}
+
+/* Glowing instrument puck: bright specular core, accent rim, halo and ring
+   that intensify with stick deflection (--axis-mag: 0..1). */
 .axis-dot {
   position: absolute;
-  width: clamp(8px, 1.5vmin, 22px);
-  height: clamp(8px, 1.5vmin, 22px);
+  z-index: 1;
+  width: clamp(10px, 1.6vmin, 22px);
+  height: clamp(10px, 1.6vmin, 22px);
   border-radius: 999px;
-  background: var(--accent);
-  box-shadow: 0 0 7px rgba(52, 211, 153, 0.75);
+  background: radial-gradient(
+    circle at 34% 28%,
+    #ffffff 0%,
+    rgba(var(--axis-pale-rgb), 0.98) 24%,
+    rgba(var(--axis-rgb), 0.98) 60%,
+    rgba(var(--axis-rgb), 0.6) 100%
+  );
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35),
+    0 0 calc(6px + var(--axis-mag, 0) * 12px)
+      rgba(var(--axis-rgb), 0.85),
+    0 0 calc(12px + var(--axis-mag, 0) * 22px)
+      rgba(var(--axis-rgb), 0.35),
+    0 2px 5px rgba(2, 6, 16, 0.55);
   transform: translate(-50%, -50%);
 }
 
+.axis-dot::before,
+.axis-dot::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.axis-dot::before {
+  inset: -45%;
+  background: radial-gradient(
+    closest-side,
+    rgba(var(--axis-rgb), 0.34),
+    rgba(var(--axis-rgb), 0) 74%
+  );
+}
+
+.axis-dot::after {
+  inset: -26%;
+  border: 1px solid rgba(var(--axis-bright-rgb), 0.5);
+}
+
 .axis-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
   font-size: var(--caption-font);
   line-height: 1.15;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: rgba(226, 232, 240, 0.82);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  color: rgba(226, 232, 240, 0.84);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
   white-space: nowrap;
 }
 
-/* Numeric T/Y/P/R readout: top-centre pill on wide screens; the narrow
-   fallback below drops it onto a second centred row under the status bar. */
+.axis-caption::before {
+  content: "";
+  flex: none;
+  width: 0.4em;
+  height: 0.4em;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.85);
+}
+
+.axis-box--turn + .axis-caption::before {
+  background: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.85);
+}
+
+/* Numeric T/Y/P/R readout: centred between the status groups; narrower
+   screens drop it onto a second centred row under the status bar. */
 .axes-readout {
-  position: absolute;
-  top: calc(clamp(8px, 0.8vw + 1px, 16px) + var(--safe-top));
-  left: 50%;
-  z-index: 5;
-  transform: translateX(-50%);
+  display: inline-block;
   padding: clamp(4px, 0.35vw + 1px, 8px) clamp(10px, 0.75vw + 2px, 18px);
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-edge);
   border-radius: 999px;
-  background: var(--glass);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: #cbd5e1;
+  background: var(--glass-fill);
+  backdrop-filter: var(--glass-blur-soft);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  color: #dbe7f3;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--readout-font);
   line-height: 1.45;
   letter-spacing: 0.03em;
   white-space: pre;
+  text-shadow: 0 1px 2px rgba(2, 6, 16, 0.55);
+  box-shadow: var(--glass-sheen), var(--glass-shadow);
   opacity: var(--chrome-opacity);
   pointer-events: none;
   transition: opacity 0.25s ease;
@@ -336,11 +691,18 @@ body {
   box-sizing: border-box;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-left: 1px solid var(--line);
-  background: var(--glass-strong);
-  backdrop-filter: blur(18px) saturate(1.15);
-  -webkit-backdrop-filter: blur(18px) saturate(1.15);
-  box-shadow: -18px 0 40px rgba(0, 0, 0, 0.45);
+  border-left: 1px solid rgba(255, 255, 255, 0.2);
+  background: linear-gradient(
+      160deg,
+      rgba(255, 255, 255, 0.13) 0%,
+      rgba(255, 255, 255, 0.03) 20%,
+      rgba(255, 255, 255, 0) 44%
+    ),
+    linear-gradient(180deg, rgba(10, 18, 34, 0.72), rgba(5, 10, 21, 0.8));
+  backdrop-filter: blur(26px) saturate(170%);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  box-shadow: -24px 0 60px rgba(2, 6, 16, 0.55),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -380,16 +742,20 @@ body {
   height: clamp(44px, 3.6vmin, 56px);
   margin: -6px -6px -6px 0;
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-edge);
   border-radius: clamp(10px, 1vmin, 14px);
-  background: rgba(30, 41, 59, 0.45);
+  background: var(--glass-fill);
   color: #e2e8f0;
   cursor: pointer;
-  transition: background 0.15s ease;
+  box-shadow: var(--glass-sheen), 0 4px 12px rgba(2, 6, 16, 0.28);
+  transition: background 0.15s ease, border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .panel-close:hover {
-  background: rgba(51, 65, 85, 0.7);
+  background: var(--glass-fill-hover);
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: var(--glass-sheen), 0 6px 16px rgba(2, 6, 16, 0.34);
 }
 
 .close-glyph {
@@ -402,7 +768,7 @@ body {
   flex-direction: column;
   gap: clamp(6px, 0.65vmin, 11px);
   padding: clamp(10px, 1.1vmin, 18px) 0;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .panel-section:first-of-type {
@@ -418,6 +784,53 @@ body {
   color: var(--muted);
 }
 
+/* Collapsible tuning/diagnostics keep the drawer short by default. */
+.panel-section.collapsible {
+  display: block;
+}
+
+.collapsible-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: clamp(2px, 0.25vmin, 5px) 0;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 0.15s ease;
+}
+
+.collapsible-summary::-webkit-details-marker {
+  display: none;
+}
+
+.collapsible-summary:hover {
+  color: #e2e8f0;
+}
+
+.collapsible-summary::after {
+  content: "";
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.2em;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 0.18s ease;
+  opacity: 0.85;
+}
+
+.panel-section.collapsible[open] > .collapsible-summary::after {
+  transform: rotate(-135deg);
+}
+
+.panel-section.collapsible > :not(summary) {
+  margin-top: var(--section-gap);
+}
+
 .btn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -428,28 +841,31 @@ body {
   grid-column: 1 / -1;
 }
 
-/* Quasar button overrides */
+/* Quasar button overrides: frosted glass keys with a specular top edge. */
 .ctl-btn.q-btn {
   width: 100%;
   min-height: clamp(46px, 3.6vmin, 60px);
   margin: 0;
   padding: 0 clamp(10px, 1vmin, 16px);
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: clamp(10px, 0.9vmin, 14px);
-  background: rgba(30, 41, 59, 0.62);
+  background: var(--key-sheen), rgba(30, 41, 59, 0.44);
   color: #e2e8f0;
   font-size: var(--btn-font);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  box-shadow: none;
+  text-shadow: 0 1px 2px rgba(2, 6, 16, 0.5);
+  box-shadow: var(--key-shadow);
   transition: background 0.15s ease, border-color 0.15s ease,
-    transform 0.08s ease;
+    transform 0.08s ease, box-shadow 0.15s ease;
 }
 
 .ctl-btn.q-btn:hover {
-  background: rgba(51, 65, 85, 0.78);
-  border-color: rgba(148, 163, 184, 0.38);
+  background: var(--key-sheen-hover), rgba(51, 65, 85, 0.64);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.03), 0 6px 16px rgba(2, 6, 16, 0.3);
 }
 
 .ctl-btn.q-btn:active {
@@ -462,53 +878,72 @@ body {
 }
 
 .ctl-btn.takeoff-btn.q-btn {
-  background: rgba(6, 78, 59, 0.62);
-  border-color: rgba(52, 211, 153, 0.38);
+  background: var(--key-sheen), rgba(6, 78, 59, 0.52);
+  border-color: rgba(110, 231, 183, 0.46);
   color: #d1fae5;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.025), 0 4px 14px rgba(16, 185, 129, 0.16);
 }
 
 .ctl-btn.takeoff-btn.q-btn:hover {
-  background: rgba(6, 95, 70, 0.82);
+  background: var(--key-sheen-hover), rgba(6, 95, 70, 0.72);
+  border-color: rgba(110, 231, 183, 0.62);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 18px rgba(16, 185, 129, 0.24);
 }
 
 .ctl-btn.land-btn.q-btn {
-  background: rgba(30, 58, 138, 0.5);
-  border-color: rgba(96, 165, 250, 0.38);
+  background: var(--key-sheen), rgba(30, 58, 138, 0.46);
+  border-color: rgba(147, 197, 253, 0.42);
   color: #dbeafe;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.025), 0 4px 14px rgba(59, 130, 246, 0.14);
 }
 
 .ctl-btn.land-btn.q-btn:hover {
-  background: rgba(30, 64, 175, 0.72);
+  background: var(--key-sheen-hover), rgba(30, 64, 175, 0.64);
+  border-color: rgba(147, 197, 253, 0.58);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 18px rgba(59, 130, 246, 0.22);
 }
 
 .ctl-btn.estop-btn.q-btn {
   min-height: clamp(50px, 4vmin, 66px);
-  background: rgba(127, 29, 29, 0.72);
-  border-color: rgba(248, 113, 113, 0.55);
+  background: var(--key-sheen), rgba(127, 29, 29, 0.58);
+  border-color: rgba(252, 165, 165, 0.56);
   color: #fee2e2;
   font-weight: 700;
   letter-spacing: 0.08em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.03), 0 6px 18px rgba(239, 68, 68, 0.22);
 }
 
 .ctl-btn.estop-btn.q-btn:hover {
-  background: rgba(153, 27, 27, 0.88);
+  background: var(--key-sheen-hover), rgba(153, 27, 27, 0.76);
+  border-color: rgba(252, 165, 165, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 8px 22px rgba(239, 68, 68, 0.32);
 }
 
 .ctl-btn.record-btn.recording.q-btn {
-  background: rgba(127, 29, 29, 0.72);
-  border-color: rgba(248, 113, 113, 0.55);
+  background: var(--key-sheen), rgba(127, 29, 29, 0.58);
+  border-color: rgba(252, 165, 165, 0.56);
   color: #fee2e2;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 6px 18px rgba(239, 68, 68, 0.22);
 }
 
-/* Quasar toggle overrides */
+/* Quasar toggle overrides: recessed glass track + glowing active segment. */
 .segmented.q-btn-toggle {
   display: flex;
   width: 100%;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: clamp(11px, 1vmin, 15px);
-  background: rgba(15, 23, 42, 0.5);
+  background: rgba(4, 9, 18, 0.42);
   padding: clamp(3px, 0.3vmin, 5px);
   box-sizing: border-box;
+  box-shadow: inset 0 2px 8px rgba(2, 6, 16, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .segmented.q-btn-toggle .q-btn-group {
@@ -528,7 +963,9 @@ body {
   font-size: var(--toggle-font);
   font-weight: 600;
   letter-spacing: 0.04em;
+  text-shadow: 0 1px 2px rgba(2, 6, 16, 0.45);
   box-shadow: none;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .segmented.q-btn-toggle .q-btn .q-btn__content {
@@ -537,18 +974,22 @@ body {
 }
 
 /* Quasar's colour utilities live in an earlier cascade layer, so paint the
-   active segment with an inset shadow and colour the inner slot instead. */
+   active segment with inset shadows (glass fill + rim + top sheen) and
+   colour the inner slot instead. */
 .segmented.q-btn-toggle .q-btn[aria-pressed="true"] {
   box-shadow: inset 0 0 0 999px rgba(52, 211, 153, 0.2),
-    inset 0 0 0 1px rgba(52, 211, 153, 0.5) !important;
+    inset 0 0 0 1px rgba(110, 231, 183, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 2px 12px rgba(52, 211, 153, 0.24) !important;
 }
 
 .segmented.q-btn-toggle .q-btn[aria-pressed="true"] .q-btn__content {
-  color: #a7f3d0;
+  color: #d1fae5;
+  text-shadow: 0 0 8px rgba(52, 211, 153, 0.45);
 }
 
 .segmented.q-btn-toggle .q-btn[aria-pressed="false"]:hover {
-  background: rgba(148, 163, 184, 0.12);
+  background: rgba(255, 255, 255, 0.08);
   color: #e2e8f0;
 }
 
@@ -566,25 +1007,27 @@ body {
   padding: clamp(10px, 1.2vmin, 16px) clamp(5px, 0.55vmin, 9px)
     calc(clamp(10px, 1.2vmin, 16px) + var(--safe-right))
     clamp(6px, 0.65vmin, 10px);
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-edge);
   border-right: none;
   border-radius: clamp(11px, 1.1vmin, 18px) 0 0 clamp(11px, 1.1vmin, 18px);
-  background: var(--glass);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--glass-fill);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   color: #e2e8f0;
   cursor: pointer;
-  opacity: 0.9;
+  opacity: 0.92;
+  box-shadow: var(--glass-sheen), -8px 6px 22px rgba(2, 6, 16, 0.38);
   transform: translate(0, -50%);
   transition: transform 0.28s var(--drawer-ease), opacity 0.2s ease,
-    background 0.15s ease;
+    background 0.15s ease, box-shadow 0.15s ease;
   touch-action: manipulation;
 }
 
 .controls-handle:hover,
 .controls-handle:focus-visible {
   opacity: 1;
-  background: rgba(15, 23, 42, 0.72);
+  background: var(--glass-fill-hover);
+  box-shadow: var(--glass-sheen), -10px 8px 26px rgba(2, 6, 16, 0.46);
 }
 
 .controls-handle:focus-visible,
@@ -592,6 +1035,12 @@ body {
 .ctl-btn.q-btn:focus-visible {
   outline: 2px solid rgba(52, 211, 153, 0.85);
   outline-offset: -2px;
+}
+
+.controls-panel :focus-visible,
+.collapsible-summary:focus-visible {
+  outline: 2px solid rgba(52, 211, 153, 0.85);
+  outline-offset: 2px;
 }
 
 .console-root.panel-open .controls-handle {
@@ -647,6 +1096,7 @@ body {
     --toggle-font: clamp(13px, 0.34vw + 8px, 17px);
     --readout-font: clamp(12px, 0.32vw + 7px, 16px);
     --caption-font: clamp(11px, 0.28vw + 6.5px, 15px);
+    --section-gap: clamp(8px, 0.85vmin, 14px);
   }
 
   .status-pill {
@@ -667,15 +1117,19 @@ body {
     gap: clamp(5px, 0.5vmin, 8px);
   }
 
+  .axis-pair {
+    padding: clamp(10px, 0.85vmin, 15px) clamp(13px, 1.15vmin, 19px)
+      clamp(11px, 0.95vmin, 16px);
+  }
+
   .axis-box {
-    width: clamp(104px, 11.5vmin, 160px);
-    height: clamp(104px, 11.5vmin, 160px);
-    border-radius: clamp(7px, 0.6vmin, 11px);
+    width: clamp(100px, 10.8vmin, 150px);
+    height: clamp(100px, 10.8vmin, 150px);
   }
 
   .axis-dot {
-    width: clamp(13px, 1.9vmin, 26px);
-    height: clamp(13px, 1.9vmin, 26px);
+    width: clamp(13px, 1.8vmin, 24px);
+    height: clamp(13px, 1.8vmin, 24px);
   }
 
   .axes-readout {
@@ -769,9 +1223,27 @@ body {
   }
 }
 
+/* Narrower screens (< 1400 px): there is not enough room between the status
+   groups for a centred readout, so tuck it onto a second centred row just
+   below the status bar while the groups share the first row. */
+@media (max-width: 1399px) {
+  .status-overlay {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "left right"
+      "center center";
+  }
+}
+
 @media (max-width: 560px) {
-  .axes-readout {
+  .axes-readout,
+  .status-center {
     display: none;
+  }
+
+  .status-overlay {
+    grid-template-areas: "left right";
+    row-gap: 0.35rem;
   }
 
   .status-right {
@@ -796,12 +1268,12 @@ body {
 
 /* Short landscape screens (phones on their side): keep chrome compact. */
 @media (max-height: 460px) {
-  .status-overlay {
-    padding-top: calc(0.4rem + var(--safe-top));
+  :root {
+    --section-gap: 0.4rem;
   }
 
-  .axes-readout {
-    top: calc(0.4rem + var(--safe-top));
+  .status-overlay {
+    padding-top: calc(0.4rem + var(--safe-top));
   }
 
   .axis-overlay {
@@ -831,15 +1303,6 @@ body {
 
   .controls-handle {
     top: 46%;
-  }
-}
-
-/* Narrower screens (< 1000 px): there is no room between the top-left and
-   top-right status groups for a centred readout, so tuck it onto a second
-   centred row just below the status bar. */
-@media (max-width: 999px) {
-  .axes-readout {
-    top: calc(clamp(8px, 0.8vw + 1px, 16px) + 31px + var(--safe-top));
   }
 }
 
@@ -886,16 +1349,43 @@ body {
   bottom: calc(clamp(24px, 5vmin, 56px) + var(--safe-bottom));
   width: clamp(104px, 23vmin, 190px);
   aspect-ratio: 1 / 1;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(15, 23, 42, 0.28), rgba(4, 10, 20, 0.62));
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: radial-gradient(
+      circle at 50% 50%,
+      rgba(52, 211, 153, 0.08),
+      rgba(52, 211, 153, 0) 62%
+    ),
+    linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.15) 0%,
+      rgba(255, 255, 255, 0.03) 38%,
+      rgba(255, 255, 255, 0) 62%
+    ),
+    rgba(7, 13, 26, 0.42);
+  backdrop-filter: var(--glass-blur-soft);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -10px 24px rgba(2, 6, 16, 0.36), 0 10px 26px rgba(2, 6, 16, 0.4);
   pointer-events: auto;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+/* Neutral centre guide ring inside each touch stick. */
+.touch-pad::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 22%;
+  height: 22%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 
 #touch-left {
@@ -907,8 +1397,10 @@ body {
 }
 
 .touch-pad.active {
-  border-color: rgba(52, 211, 153, 0.8);
-  box-shadow: 0 0 22px rgba(52, 211, 153, 0.25);
+  border-color: rgba(110, 231, 183, 0.82);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 0 22px rgba(52, 211, 153, 0.16), 0 0 26px rgba(52, 211, 153, 0.3),
+    0 10px 26px rgba(2, 6, 16, 0.4);
 }
 
 .touch-knob {
@@ -918,8 +1410,15 @@ body {
   width: 38%;
   aspect-ratio: 1 / 1;
   border-radius: 50%;
-  background: rgba(52, 211, 153, 0.75);
-  box-shadow: 0 0 14px rgba(52, 211, 153, 0.55);
+  background: radial-gradient(
+    circle at 34% 28%,
+    #ffffff 0%,
+    #a7f3d0 24%,
+    #34d399 60%,
+    rgba(52, 211, 153, 0.62) 100%
+  );
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.32),
+    0 0 16px rgba(52, 211, 153, 0.65), 0 4px 10px rgba(2, 6, 16, 0.45);
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
@@ -949,6 +1448,10 @@ body {
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  color: #a7f3d0;
+}
+
+.safety-state.is-armed {
   color: #fca5a5;
 }
 
@@ -959,8 +1462,32 @@ body {
 }
 
 .safety-pill {
-  border-color: rgba(248, 113, 113, 0.4);
-  color: #fecaca;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.safety-pill.is-ready::before {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+}
+
+.safety-pill.is-armed {
+  border-color: rgba(252, 165, 165, 0.6);
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(127, 29, 29, 0.58);
+  color: #fee2e2;
+  box-shadow: var(--glass-sheen), 0 6px 20px rgba(239, 68, 68, 0.26),
+    0 2px 6px rgba(2, 6, 16, 0.3);
+}
+
+.safety-pill.is-armed::before {
+  background: #f87171;
+  box-shadow: 0 0 9px rgba(248, 113, 113, 0.9);
 }
 
 .capture-list {
@@ -982,9 +1509,16 @@ body {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 9px;
+  background: var(--key-sheen), rgba(15, 23, 42, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.capture-row:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: var(--key-sheen-hover), rgba(30, 41, 59, 0.44);
 }
 
 .capture-meta {
@@ -1033,6 +1567,10 @@ body {
   color: #cbd5e1;
 }
 
+.tuning-slider {
+  width: 100%;
+}
+
 .diag-line {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--caption-font);
@@ -1078,10 +1616,32 @@ body {
   margin-top: 4px;
 }
 
+.shortcut-legend {
+  padding: clamp(6px, 0.55vmin, 10px) clamp(8px, 0.75vmin, 12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: clamp(8px, 0.7vmin, 11px);
+  background: var(--key-sheen), rgba(15, 23, 42, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 2px 8px rgba(2, 6, 16, 0.22);
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--readout-font);
+  line-height: 1.5;
+  white-space: normal;
+}
+
 .plugin-status,
 .enhanced-status {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* Plugin names are CamelCase identifiers; show them as-is at a compact size. */
+.plugin-grid .ctl-btn.q-btn {
+  padding: 0 clamp(6px, 0.6vmin, 10px);
+  text-transform: none;
+  letter-spacing: 0.01em;
+  font-size: var(--readout-font);
 }
 
 .tuning-actions {
@@ -1100,6 +1660,53 @@ body {
 
 .tuning-upload {
   width: 100%;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: clamp(8px, 0.7vmin, 11px);
+  background: rgba(4, 9, 18, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+.tuning-upload .q-uploader__header {
+  min-height: 0;
+  padding: clamp(6px, 0.55vmin, 10px) clamp(8px, 0.75vmin, 12px);
+  border-radius: 0;
+  background: var(--key-sheen), rgba(30, 41, 59, 0.42) !important;
+  color: #cbd5e1;
+}
+
+.tuning-upload .q-uploader__header-content {
+  padding: 0;
+}
+
+.tuning-upload .q-uploader__title {
+  font-size: var(--readout-font);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.tuning-upload .q-uploader__subtitle {
+  font-size: var(--caption-font);
+  line-height: 1.3;
+  opacity: 0.85;
+}
+
+.tuning-upload .q-uploader__list {
+  display: none;
+}
+
+/* The uploader's add-files button: small emerald glass chip, not a grey box. */
+.tuning-upload .q-uploader__header .q-btn {
+  min-height: 0;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: rgba(52, 211, 153, 0.14) !important;
+  color: #a7f3d0 !important;
+  box-shadow: inset 0 0 0 1px rgba(110, 231, 183, 0.36);
+}
+
+.tuning-upload .q-uploader__header .q-btn:hover {
+  background: rgba(52, 211, 153, 0.26) !important;
 }
 
 .touch-release-label {
@@ -1109,6 +1716,132 @@ body {
 @media (max-width: 560px) {
   .touch-pad {
     width: clamp(96px, 27vmin, 140px);
+  }
+}
+
+/* ---------------------------------------------------- glass notifications -- */
+
+/* Quasar toasts join the glass system over the video. Semantic colours come
+   from the Quasar classes NiceGUI adds (bg-positive / bg-negative / ...). */
+body .q-notification {
+  border: 1px solid var(--glass-edge) !important;
+  border-radius: 14px !important;
+  background: var(--glass-fill) !important;
+  backdrop-filter: var(--glass-blur) !important;
+  -webkit-backdrop-filter: var(--glass-blur) !important;
+  color: #e2e8f0 !important;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 2px rgba(2, 6, 16, 0.55);
+  box-shadow: var(--glass-sheen), var(--glass-shadow) !important;
+}
+
+body .q-notification.bg-positive {
+  border-color: rgba(110, 231, 183, 0.5) !important;
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(6, 78, 59, 0.62) !important;
+  color: #d1fae5 !important;
+  box-shadow: var(--glass-sheen), 0 8px 24px rgba(16, 185, 129, 0.24),
+    0 2px 8px rgba(2, 6, 16, 0.34) !important;
+}
+
+body .q-notification.bg-negative {
+  border-color: rgba(252, 165, 165, 0.55) !important;
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(127, 29, 29, 0.62) !important;
+  color: #fee2e2 !important;
+  box-shadow: var(--glass-sheen), 0 8px 24px rgba(239, 68, 68, 0.24),
+    0 2px 8px rgba(2, 6, 16, 0.34) !important;
+}
+
+body .q-notification.bg-warning {
+  border-color: rgba(252, 211, 77, 0.55) !important;
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(120, 53, 15, 0.64) !important;
+  color: #fef3c7 !important;
+  box-shadow: var(--glass-sheen), 0 8px 24px rgba(251, 191, 36, 0.22),
+    0 2px 8px rgba(2, 6, 16, 0.34) !important;
+}
+
+body .q-notification.bg-info {
+  border-color: rgba(125, 211, 252, 0.5) !important;
+  background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.05) 32%,
+      rgba(255, 255, 255, 0) 58%
+    ),
+    rgba(8, 47, 73, 0.62) !important;
+  color: #e0f2fe !important;
+  box-shadow: var(--glass-sheen), 0 8px 24px rgba(56, 189, 248, 0.2),
+    0 2px 8px rgba(2, 6, 16, 0.34) !important;
+}
+
+/* ------------------------------------------------------- glass drop menus -- */
+
+/* Quasar dropdown menus (key-binding selects) join the glass system. */
+body .q-menu {
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background: linear-gradient(
+      160deg,
+      rgba(255, 255, 255, 0.12) 0%,
+      rgba(255, 255, 255, 0.025) 24%,
+      rgba(255, 255, 255, 0) 50%
+    ),
+    rgba(9, 17, 32, 0.9) !important;
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  color: #e2e8f0;
+  box-shadow: var(--glass-sheen), 0 16px 40px rgba(2, 6, 16, 0.55) !important;
+}
+
+body .q-menu .q-item {
+  min-height: 34px;
+  color: #cbd5e1;
+  font-size: var(--readout-font);
+  letter-spacing: 0.02em;
+}
+
+body .q-menu .q-item:hover,
+body .q-menu .q-item.q-manual-focusable--focused {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+}
+
+body .q-menu .q-item--active {
+  background: rgba(52, 211, 153, 0.18);
+  color: #d1fae5;
+  text-shadow: 0 0 8px rgba(52, 211, 153, 0.35);
+}
+
+/* Opaque fallback where backdrop-filter is unsupported. */
+@supports not (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
+  :root {
+    --glass-fill: rgba(9, 17, 32, 0.88);
+    --glass-fill-hover: rgba(13, 24, 44, 0.94);
+    --glass-strong: rgba(8, 15, 29, 0.94);
+  }
+
+  .controls-panel {
+    background: rgba(8, 15, 29, 0.94);
   }
 }
 

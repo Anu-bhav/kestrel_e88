@@ -1,7 +1,9 @@
-"""HTTP host validation and same-origin/CSRF protection.
+"""HTTP/WebSocket host validation and same-origin/CSRF protection.
 
 WebSocket authentication is intentionally out of scope (waived by the owner);
-this module only protects the HTTP surface that mutates drone/capture state.
+this module protects the HTTP surface that mutates drone/capture state and
+validates Host/Origin on WebSocket handshakes so cross-origin browser pages
+cannot open the control sockets.
 """
 
 from __future__ import annotations
@@ -113,7 +115,7 @@ def origin_allowed(
 
 
 class SecurityMiddleware:
-    """Pure ASGI middleware enforcing Host and same-origin rules on HTTP."""
+    """Pure ASGI middleware enforcing Host/same-origin rules on HTTP and WS."""
 
     def __init__(
         self,
@@ -136,9 +138,15 @@ class SecurityMiddleware:
         return tuple(getattr(settings, "allowed_hosts", ()) or ()), tuple(extra)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        scope_type = scope["type"]
+        if scope_type not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
+        is_websocket = scope_type == "websocket"
+
+        async def reject_websocket() -> None:
+            # Closing before accept makes the server refuse the handshake.
+            await send({"type": "websocket.close", "code": 1008})
 
         async def send_with_headers(message: Any) -> None:
             if message.get("type") == "http.response.start":
@@ -158,23 +166,34 @@ class SecurityMiddleware:
         allowed, extra = self._allowed_hosts()
         host_header = headers.get("host")
         if not host_is_allowed(host_header, allowed, extra):
+            if is_websocket:
+                await reject_websocket()
+                return
             response = JSONResponse(
                 {"detail": "Invalid Host header"}, status_code=400
             )
             await response(scope, receive, send_with_headers)
             return
 
-        method = str(scope.get("method", "GET")).upper()
-        if method in UNSAFE_METHODS and not origin_allowed(
+        scheme = str(scope.get("scheme", "http")).lower()
+        request_scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+        method = "" if is_websocket else str(scope.get("method", "GET")).upper()
+        if (is_websocket or method in UNSAFE_METHODS) and not origin_allowed(
             headers.get("origin"),
             host_header,
             sec_fetch_site=headers.get("sec-fetch-site"),
-            request_scheme=str(scope.get("scheme", "http")),
+            request_scheme=request_scheme,
         ):
+            if is_websocket:
+                await reject_websocket()
+                return
             response = JSONResponse(
                 {"detail": "Cross-origin request rejected"}, status_code=403
             )
             await response(scope, receive, send_with_headers)
             return
 
-        await self.app(scope, receive, send_with_headers)
+        if is_websocket:
+            await self.app(scope, receive, send)
+        else:
+            await self.app(scope, receive, send_with_headers)

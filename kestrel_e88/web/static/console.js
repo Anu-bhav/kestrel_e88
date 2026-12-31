@@ -21,11 +21,19 @@
 
   function sync() {
     const { root, panel, toggle } = elements();
-    if (!root || !panel || !toggle) return;
+    if (!root || !panel || !toggle) return false;
     const open = root.classList.contains("panel-open");
-    panel.toggleAttribute("inert", !open);
-    panel.setAttribute("aria-hidden", open ? "false" : "true");
-    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    const inert = !open;
+    if (panel.hasAttribute("inert") !== inert) panel.toggleAttribute("inert", inert);
+    const hidden = open ? "false" : "true";
+    if (panel.getAttribute("aria-hidden") !== hidden) {
+      panel.setAttribute("aria-hidden", hidden);
+    }
+    const expanded = open ? "true" : "false";
+    if (toggle.getAttribute("aria-expanded") !== expanded) {
+      toggle.setAttribute("aria-expanded", expanded);
+    }
+    return true;
   }
 
   function setOpen(open, { moveFocus = true } = {}) {
@@ -36,6 +44,7 @@
     sync();
     if (open === wasOpen || !moveFocus) return;
     if (open) {
+      panel.scrollTop = 0;
       const close = panel.querySelector("#controls-close");
       if (close) close.focus({ preventScroll: true });
     } else if (panel.contains(document.activeElement)) {
@@ -61,9 +70,13 @@
     }
   });
 
-  // NiceGUI renders the page after this script loads, so keep the panel
-  // marked inert/closed whenever the markup appears or changes.
-  const observer = new MutationObserver(() => sync());
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-  sync();
+  // NiceGUI renders the page after this script loads. Watch only until the
+  // drawer markup exists, then disconnect so status updates don't trigger
+  // sync() on every DOM mutation.
+  if (!sync()) {
+    const observer = new MutationObserver(() => {
+      if (sync()) observer.disconnect();
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
 })();

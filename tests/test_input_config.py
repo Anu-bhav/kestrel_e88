@@ -171,6 +171,42 @@ def test_build_core_loads_persisted_profile_and_trims(tmp_path: Path) -> None:
         core.capture.close()
 
 
+def test_failed_input_config_save_rolls_back_live_profile(tmp_path: Path) -> None:
+    input_path = tmp_path / "input.json"
+    InputConfigStore(input_path).save(InputConfig(profile="aggressive"))
+    settings = Settings(
+        drone_ip="127.0.0.1",
+        control_port=18091,
+        video_port=18081,
+        captures_dir=tmp_path / "captures",
+        diagnostics_dir=tmp_path / "diag",
+        diagnostics_enabled=False,
+        input_config_path=input_path,
+    )
+    core = build_core(settings)
+    try:
+        assert core.model.profile.name == "aggressive"
+
+        def _fail_save(_config: InputConfig) -> InputConfig:
+            raise OSError("disk full")
+
+        core.input_config.save = _fail_save  # type: ignore[method-assign]
+        candidate = core.input_config.get().model_dump()
+        candidate["profile"] = "normal"
+        with pytest.raises(OSError, match="disk full"):
+            core.update_input_config(candidate, source="test")
+        assert core.model.profile.name == "aggressive"
+        assert core.input_config.get().profile == "aggressive"
+
+        with pytest.raises(OSError, match="disk full"):
+            core.reset_input_config(source="test")
+        assert core.model.profile.name == "aggressive"
+        assert core.input_config.get().profile == "aggressive"
+    finally:
+        core.controller.protocol.stop()
+        core.capture.close()
+
+
 def test_trim_defaults_bounds_and_persistence(tmp_path: Path) -> None:
     defaults = InputConfig()
     assert (defaults.trim_yaw, defaults.trim_roll, defaults.trim_pitch) == (0, 0, 0)

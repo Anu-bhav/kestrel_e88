@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import queue
 import threading
@@ -168,13 +169,27 @@ class AppState:
                 "Another client is actively controlling; profile change rejected"
             )
 
+    def _persist_input_config(
+        self, candidate: InputConfig, source: str
+    ) -> InputConfig:
+        """Apply a profile change and persist it, rolling back on save failure."""
+        previous_profile = getattr(getattr(self.model, "profile", None), "name", None)
+        self._apply_profile_change(candidate, source)
+        try:
+            saved = self.input_config.save(candidate)
+        except Exception:
+            if previous_profile is not None and candidate.profile != previous_profile:
+                with contextlib.suppress(Exception):
+                    self.controller.set_profile(previous_profile, source=source)
+            raise
+        self._apply_input_config_to_model(saved)
+        return saved
+
     def update_input_config(
         self, config: InputConfig | dict[str, object], source: str = "ui"
     ) -> InputConfig:
         candidate = InputConfig.model_validate(config)
-        self._apply_profile_change(candidate, source)
-        saved = self.input_config.save(candidate)
-        self._apply_input_config_to_model(saved)
+        saved = self._persist_input_config(candidate, source)
         self.diagnostics.record(
             "input_config",
             source=source,
@@ -187,10 +202,7 @@ class AppState:
         return saved
 
     def reset_input_config(self, source: str = "ui") -> InputConfig:
-        defaults = InputConfig()
-        self._apply_profile_change(defaults, source)
-        saved = self.input_config.save(defaults)
-        self._apply_input_config_to_model(saved)
+        saved = self._persist_input_config(InputConfig(), source)
         self.diagnostics.record("input_config_reset", source=source)
         return saved
 

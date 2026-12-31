@@ -70,6 +70,10 @@ class PerformanceMonitor:
     instead of guessing. Thread-safe: the worker records, the API reads.
     """
 
+    # A gap between consecutive completions wider than this is idle time, not
+    # slow processing (the pipeline times out frames after 2 s).
+    _IDLE_GAP_S = 2.0
+
     def __init__(self, window: int = 100) -> None:
         self._lock = threading.Lock()
         self._samples_ms: deque[float] = deque(maxlen=window)
@@ -96,8 +100,18 @@ class PerformanceMonitor:
                 "samples": 0,
             }
         fps = 0.0
-        if len(times) >= 2 and times[-1] > times[0]:
-            fps = (len(times) - 1) / (times[-1] - times[0])
+        # Measure throughput over the current contiguous processing burst only:
+        # idle pauses between enhanced viewers must not dilute the rate while a
+        # viewer is actually connected. Slow frames beyond the timeout are
+        # already dropped/fallen back, so any gap wider than that is idle time.
+        burst_start = len(times) - 1
+        while burst_start > 0 and (
+            times[burst_start] - times[burst_start - 1] <= self._IDLE_GAP_S
+        ):
+            burst_start -= 1
+        burst = times[burst_start:]
+        if len(burst) >= 2 and burst[-1] > burst[0]:
+            fps = (len(burst) - 1) / (burst[-1] - burst[0])
         p95_index = min(count - 1, max(0, math.ceil(0.95 * count) - 1))
         return {
             "processing_ms": round(sum(values) / count, 2),

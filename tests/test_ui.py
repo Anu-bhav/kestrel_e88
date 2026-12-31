@@ -9,6 +9,7 @@ from kestrel_e88.web.ui import (
     _axis_box_html,
     _axis_pair_html,
     _format_size,
+    _shortcut_text,
     enhanced_status_text,
     plugin_status_text,
     recording_stop_message,
@@ -19,22 +20,28 @@ from kestrel_e88.web.ui import (
 
 def test_axis_pair_html_centres_and_moves_dots() -> None:
     centred = _axis_pair_html({"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "throttle": 0.0})
-    assert centred.count('class="axis-box"') == 2
+    assert centred.count("axis-box axis-box--move") == 1
+    assert centred.count("axis-box axis-box--turn") == 1
+    assert centred.count("--axis-mag:0.00") == 2
     assert centred.count("left:50.0%;top:50.0%") == 2
+    assert centred.count('class="axis-ring"') == 2
     assert "Move · Roll / Pitch" in centred
     assert "Turn / Alt · Yaw / Throttle" in centred
 
     moved = _axis_pair_html({"roll": 1.0, "pitch": 1.5, "yaw": -0.5, "throttle": 2.0})
     # Roll/pitch dot: full right, up (pitch clamped to +1). Yaw/throttle dot:
     # half left, up (throttle clamped to +1).
-    assert moved.count("left:90.0%;top:10.0%") == 1
-    assert moved.count("left:30.0%;top:10.0%") == 1
+    assert moved.count("left:82.0%;top:18.0%") == 1
+    assert moved.count("left:34.0%;top:18.0%") == 1
+    assert moved.count("--axis-mag:1.00") == 2
+    diagonal = _axis_box_html(1.0, 1.0)
+    assert "--axis-mag:1.00" in diagonal  # magnitude clamps to 1
 
 
 def test_axis_box_clamps_and_sanitises_non_finite_values() -> None:
     assert "left:50.0%;top:50.0%" in _axis_box_html(0.0, 0.0)
-    assert "left:90.0%;top:10.0%" in _axis_box_html(5.0, 5.0)
-    assert "left:10.0%;top:90.0%" in _axis_box_html(-5.0, -5.0)
+    assert "left:82.0%;top:18.0%" in _axis_box_html(5.0, 5.0)
+    assert "left:18.0%;top:82.0%" in _axis_box_html(-5.0, -5.0)
     nan_box = _axis_box_html(float("nan"), float("-inf"))
     assert "left:50.0%;top:50.0%" in nan_box
     assert "nan" not in nan_box.lower() and "inf" not in nan_box.lower()
@@ -85,14 +92,42 @@ def test_browser_input_script_pushes_snapshots_and_handles_safety() -> None:
     assert 'queueCommand("estop")' in script
     assert "!event.repeat" in script
     assert "isTypingTarget" in script
-    # Touch pads use pointer events, deadzone-neutral reset on release.
+    # Touch pads use delegated pointer events (NiceGUI mounts them later)
+    # with deadzone-neutral reset on release.
     assert "pointerdown" in script
     assert "pointermove" in script
     assert "setPointerCapture" in script
-    assert 'getElementById("touch-left")' in script or '"touch-left"' in script
+    assert 'closest(".touch-pad")' in script
+    assert '"touch-left"' in script
+    # Losing /ws/ui surfaces an on-stage warning and clears stale intent.
+    assert "input-offline" in script
+    assert "state.commands.length = 0" in script
     # Key bindings come from the server-provided input config.
     assert "window.e88InputConfig" in script
     assert 'fetch("/input/config"' in script
+
+
+def test_shortcut_text_reflects_bindings() -> None:
+    assert (
+        _shortcut_text(InputConfig())
+        == "Move WASD · Yaw Q/E · Throttle R/F · Space E-Stop"
+    )
+    custom = InputConfig(
+        key_bindings={
+            "pitch_up": ["i"],
+            "pitch_down": ["k"],
+            "roll_left": ["j"],
+            "roll_right": ["l"],
+            "yaw_left": ["ArrowLeft"],
+            "yaw_right": ["ArrowRight"],
+            "throttle_up": ["u"],
+            "throttle_down": ["o"],
+        }
+    )
+    assert "Move IJKL" in _shortcut_text(custom)
+    assert "Yaw ←/→" in _shortcut_text(custom)
+    assert "Throttle U/O" in _shortcut_text(custom)
+    assert "Space E-Stop" in _shortcut_text(custom)
 
 
 def test_touch_pads_markup_and_css_are_wired() -> None:
@@ -107,9 +142,17 @@ def test_touch_pads_markup_and_css_are_wired() -> None:
     assert 'data-pad="left"' in ui_source
     assert 'data-pad="right"' in ui_source
     assert "touch-overlay" in ui_source
+    assert 'role="group" aria-label="Touch joysticks"' in ui_source
+    assert 'class="touch-pads" aria-hidden="true"' not in ui_source
     assert ".touch-pad" in css
     assert "touch-action: none" in css
     assert ".console-root.touch-mode .touch-overlay" in css
+    # Status pills carry distinct state classes and on-stage chips.
+    for marker in ("is-armed", "is-ready", "is-warn", "rec-pill", "plugin-pill", "input-pill"):
+        assert marker in ui_source, marker
+    assert "html.input-offline .input-pill" in css
+    assert ".panel-section.collapsible" in css
+    assert "rec-pill" in css and "plugin-pill" in css
     # Controls drawer toggles via the edge handle and closes on Escape.
     assert "controls-toggle" in console
     assert "panel-open" in console
@@ -129,6 +172,9 @@ def test_touch_pads_markup_and_css_are_wired() -> None:
         "Diagnostics",
         "Safety",
         "Capture",
+        'ui.element("details")',
+        'ui.element("summary")',
+        "shortcut-legend",
     ):
         assert marker in ui_source, marker
 
