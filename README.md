@@ -117,6 +117,11 @@ Open **<http://127.0.0.1:8000>** — the console, REST API and `/mjpeg` share th
 same port. The `.env` file at the repository root is loaded automatically;
 process environment variables take precedence.
 
+> [!NOTE]
+> Running the console on an Android phone (Termux + proot Ubuntu, `uv`, and a
+> Bluetooth PS4 controller)? See
+> [docs/termux-proot.md](docs/termux-proot.md).
+
 > [!TIP]
 > To reach the console from another device on your network, set
 > `WEB_HOST=0.0.0.0` in `.env`. Non-loopback binds log a warning because the
@@ -984,7 +989,7 @@ kestrel_e88/               repo root
 │                          security, API/WS, UI, console state machine,
 │                          fake-drone integration + full-flight e2e)
 ├── docs/                  README screenshot + enhancement comparison images,
-│                          plans/ and decisions/ (ADRs)
+│                          plans/, decisions/ (ADRs), termux-proot.md
 ├── scratch/               Reference Playwright checks, fake drone and benchmarks
 ├── .github/workflows/     CI workflow (uv sync --frozen, ruff, ty, pytest)
 ├── .env.example           Configuration template
