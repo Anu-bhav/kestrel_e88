@@ -221,3 +221,16 @@ flight stages remain skipped.
 `ty check --python .venv kestrel_e88` → clean; `git diff --check` → clean.
 No protocol changes and no drone flight performed. Hardware verification of
 R1 on a physical PS4 pad and subjective stick feel remain for the pilot.
+
+## Phase 12 — Indoor detune of all stick profiles (2027-01-01)
+
+| ID | Task | Priority | Status | Depends on | Acceptance / verification |
+|----|------|----------|--------|------------|---------------------------|
+| P12-01 | Further reduce absolute-stick authority in every profile for indoor flying: Precise `stick_expo/scale` 0.90/0.45, Normal 0.65/0.65, Aggressive 0.35/0.85; keyboard ramps, plugins and throttle full range unchanged; update wire goldens, README, ADR 0007 | High | DONE | P11-02 | `tests/test_control.py` (profile ordering, Precise quarter/half/full authority 3%/12%/45%, Normal 65%, Aggressive 85%), `tests/test_control_contract.py` (precise half throttle 173.646 / byte 162), `tests/test_fake_drone_e2e.py` (precise full yaw byte ~185). |
+
+## Completion log (2027-01-01) — Phase 12
+
+`pytest -q` → **281 passed** (64.5 s); `ruff check kestrel_e88 tests` → clean;
+`ty check --python .venv kestrel_e88` → clean; `git diff --check` → clean.
+No UI or protocol changes; live server restarted with the new presets.
+Subjective indoor stick feel remains for the pilot.

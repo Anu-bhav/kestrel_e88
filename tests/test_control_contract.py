@@ -39,11 +39,11 @@ def _protocol() -> E88RcProtocolAdapter:
     ("throttle", "expected_raw", "expected_byte"),
     [
         (0.0, 164.0, 128),  # DirectStrategy hover: centred stick → byte 128
-        # Precise stick_expo 0.70: 0.5^1.7 ≈ 0.3078 → (1 + 0.3078) / 2 = 0.6539
-        # → raw 128 + 0.6539 * 72 = 175.08 → throttle byte round(0.6539 * 255)
-        # = 167 (gentler near hover, while full deflection still reaches 255
+        # Precise stick_expo 0.90: 0.5^1.9 ≈ 0.2679 → (1 + 0.2679) / 2 = 0.6340
+        # → raw 128 + 0.6340 * 72 = 173.646 → throttle byte round(0.6340 * 255)
+        # = 162 (gentler near hover, while full deflection still reaches 255
         # and idle reaches 0).
-        (0.5, 175.0803, 167),
+        (0.5, 173.646, 162),
         (1.0, 200.0, 255),
         (-1.0, 128.0, 0),
     ],

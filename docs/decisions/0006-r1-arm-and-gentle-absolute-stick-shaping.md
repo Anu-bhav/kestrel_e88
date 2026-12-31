@@ -1,6 +1,8 @@
 # ADR 0006 — R1 arms via preflight; absolute-stick shaping decoupled from keyboard expo
 
 - Status: Accepted (2026-12-31)
+- Note: the stick preset values below were reduced further for indoor flying
+  in [ADR 0007](0007-indoor-stick-detune.md).
 
 ## Context
 

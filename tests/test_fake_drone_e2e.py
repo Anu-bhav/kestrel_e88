@@ -336,16 +336,16 @@ def test_full_flight_scenario_against_fake_drone(fake_drone: FakeE88Drone) -> No
             )
 
             # 7. Re-arm and steer with absolute yaw to verify cyclic bytes.
-            #    The default precise profile caps cyclic/yaw authority at 0.65
-            #    of full travel: 128 + 0.65 * 72 = 174.8 -> centred byte 210.
+            #    The default precise profile caps cyclic/yaw authority at 0.45
+            #    of full travel: 128 + 0.45 * 72 = 160.4 -> wire byte ~185.
             assert client.post("/safety/arm").status_code == 200
             yaw_base = len(fake_drone.snapshot()[0])
             assert _pump_until(
                 ws,
                 {"throttle": 0.0, "yaw": 1.0, "pitch": 0.0, "roll": 0.0},
-                lambda: _byte_seen(packets(yaw_base), 4, 209, 211),
+                lambda: _byte_seen(packets(yaw_base), 4, 184, 186),
                 mode="abs",
-            ), "precise-profile yaw byte ~210 never reached"
+            ), "precise-profile yaw byte ~185 never reached"
             ws.send_json({"type": "land"})
             assert client.get("/safety/status").json()["armed"] is False
 

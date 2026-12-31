@@ -466,7 +466,9 @@ free`) with **Take control** and **Release control** buttons backed by
 > the console state machine, touch lift-off and honest capture decisions in
 > [ADR 0005](docs/decisions/0005-console-input-state-machine-touch-liftoff-and-honest-capture.md);
 > R1 arming and decoupled absolute-stick shaping in
-> [ADR 0006](docs/decisions/0006-r1-arm-and-gentle-absolute-stick-shaping.md).
+> [ADR 0006](docs/decisions/0006-r1-arm-and-gentle-absolute-stick-shaping.md);
+> the indoor retune of all profile stick gains in
+> [ADR 0007](docs/decisions/0007-indoor-stick-detune.md).
 
 The console mirrors the *controller's accepted state* (not local intent):
 axes displays, mode pills and throttle all sync from the controller
@@ -503,21 +505,22 @@ profile*. All three are tuned gently for small-room flying:
 
 | Profile | Accel ratio | Decel ratio | Keyboard `expo_factor` | Immediate boost | Stick expo | Stick scale |
 |---------|:-----------:|:-----------:|:----------------------:|:---------------:|:----------:|:-----------:|
-| **Precise** *(default)* | 0.35 | 5.0 | 0.08 | 0.02 | 0.70 | 0.65 |
-| **Normal** | 0.50 | 4.0 | 0.20 | 0.04 | 0.45 | 0.85 |
-| **Aggressive** | 0.90 | 3.0 | 0.50 | 0.06 | 0.15 | 1.00 |
+| **Precise** *(default)* | 0.35 | 5.0 | 0.08 | 0.02 | 0.90 | 0.45 |
+| **Normal** | 0.50 | 4.0 | 0.20 | 0.04 | 0.65 | 0.65 |
+| **Aggressive** | 0.90 | 3.0 | 0.50 | 0.06 | 0.35 | 0.85 |
 
 - `accel_ratio` sets keyboard ramp-up speed and `immediate_ratio` is the
   one-shot first-tick kick on a key press.
 - `expo_factor` shapes the **keyboard** ramp/spring-back curve only.
 - `stick_expo` shapes **absolute sticks** (gamepad, touch and `/ws` abs/touch
   input) around neutral: `output = sign(v) · |v|^(1 + stick_expo)`. For
-  example, half stick in Precise gives ~20 % authority (`0.5^1.7 · 0.65`),
-  so tiny stick movements stay gentle near centre.
-- `stick_scale` caps full-deflection cyclic/yaw authority (0.65 in Precise)
-  and the persisted **Stick sensitivity** (`0.30–1.00`, default `1.00`)
-  multiplies it further. Throttle keeps its full idle→max range while still
-  using the expo curve around hover.
+  example, in Precise quarter stick gives ~3 % authority
+  (`0.25^1.9 · 0.45`), half stick ~12 % (`0.5^1.9 · 0.45`) and full stick
+  45 %, so tiny stick movements stay gentle near centre.
+- `stick_scale` caps full-deflection cyclic/yaw authority (0.45 in Precise,
+  0.65 in Normal, 0.85 in Aggressive) and the persisted **Stick sensitivity**
+  (`0.30–1.00`, default `1.00`) multiplies it further. Throttle keeps its
+  full idle→max range while still using the expo curve around hover.
 - Autopilot plugins bypass pilot stick shaping (`DirectStrategy(shaped=False)`)
   so their normalised manoeuvre amplitudes are not distorted by profile or
   sensitivity tuning.

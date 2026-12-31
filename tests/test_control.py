@@ -65,8 +65,10 @@ def test_default_profile_is_precise_and_presets_are_gentle() -> None:
         < presets["aggressive"].stick_scale
         <= 1.0
     )
-    assert presets["precise"].stick_scale <= 0.7
-    assert presets["normal"].stick_scale <= 0.9
+    assert presets["precise"].stick_scale <= 0.5
+    assert presets["normal"].stick_scale <= 0.7
+    assert presets["aggressive"].stick_scale <= 0.9
+    assert presets["precise"].stick_expo >= 0.85
 
 
 def test_latched_throttle_ramps_and_holds() -> None:
@@ -91,12 +93,14 @@ def test_direct_strategy_maps_throttle_and_cyclic() -> None:
     assert model.throttle == 164
     # Throttle keeps its full physical range (idle 128, max 200) around the
     # centred hover byte; cyclic sticks are capped by the precise profile's
-    # stick_scale (0.65) even at full deflection.
+    # stick_scale (0.45) even at full deflection.
+    scale = E88RcModel.PRESETS["precise"].stick_scale
     model.update(0.04, {"throttle": -1.0, "yaw": 1.0, "pitch": -1.0, "roll": -1.0})
     assert model.throttle == 128
-    assert model.yaw == pytest.approx(128 + 0.65 * 72)
-    assert model.pitch == pytest.approx(128 - 0.65 * 78)
-    assert model.roll == pytest.approx(128 - 0.65 * 78)
+    assert scale == pytest.approx(0.45)
+    assert model.yaw == pytest.approx(128 + scale * 72)
+    assert model.pitch == pytest.approx(128 - scale * 78)
+    assert model.roll == pytest.approx(128 - scale * 78)
     model.update(0.04, {"throttle": 1.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0})
     assert model.throttle == 200
 
@@ -115,10 +119,16 @@ def test_direct_strategy_stick_curve_is_gentle_and_profile_ordered() -> None:
         assert 128 < precise < normal < aggressive <= 200
     # Half stick in precise must stay clearly below half authority: the
     # profile's expo curve plus scale make small stick movements gentle.
+    # Indoor retune: 0.5^1.9 * 0.45 ≈ 0.121.
     half_precise = (yaw_byte("precise", 0.5) - 128) / 72
-    assert half_precise < 0.21
-    # Full deflection is still useful, just capped (0.65 of full authority).
-    assert (yaw_byte("precise", 1.0) - 128) / 72 == pytest.approx(0.65)
+    assert half_precise < 0.13
+    quarter_precise = (yaw_byte("precise", 0.25) - 128) / 72
+    assert quarter_precise < 0.04
+    # Full deflection is still useful, just capped (0.45 of full authority).
+    assert (yaw_byte("precise", 1.0) - 128) / 72 == pytest.approx(0.45)
+    # Every profile was reduced for indoor flying: Normal 0.65, Aggressive 0.85.
+    assert (yaw_byte("normal", 1.0) - 128) / 72 == pytest.approx(0.65)
+    assert (yaw_byte("aggressive", 1.0) - 128) / 72 == pytest.approx(0.85)
     # Throttle keeps full range in every profile.
     for profile in ("precise", "normal", "aggressive"):
         model = E88RcModel(profile=profile)
@@ -136,8 +146,9 @@ def test_stick_sensitivity_scales_cyclic_and_yaw_only() -> None:
     full_yaw = model.yaw - 128
     full_pitch = model.pitch - 128
     full_roll = model.roll - 128
-    assert full_yaw == pytest.approx(0.65 * 72)
-    assert full_pitch == pytest.approx(-0.65 * 78)
+    scale = E88RcModel.PRESETS["precise"].stick_scale
+    assert full_yaw == pytest.approx(scale * 72)
+    assert full_pitch == pytest.approx(-scale * 78)
     assert model.throttle == 200
 
     model.set_stick_sensitivity(0.5)

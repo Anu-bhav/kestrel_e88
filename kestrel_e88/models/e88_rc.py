@@ -18,16 +18,18 @@ class E88RcModel(BaseRCModel):
     PRESETS: ClassVar[dict[str, ControlProfile]] = {
         # name        accel decel expo immediate | stick_expo stick_scale
         # Keyboard ramp tuning stays gentle; absolute sticks (gamepad/touch)
-        # get a dedicated expo curve and a cyclic/yaw gain cap so "precise" is
-        # actually gentle near centre and at full deflection.
+        # get a dedicated expo curve and a cyclic/yaw gain cap tuned for
+        # indoor flying: even "aggressive" gives up 15% of cyclic/yaw authority
+        # at full deflection, and "precise" stays very soft near centre
+        # (~3% at quarter stick, ~12% at half, 45% at full).
         "normal": ControlProfile(
-            "normal", 0.5, 4.0, 0.2, 0.04, stick_expo=0.45, stick_scale=0.85
+            "normal", 0.5, 4.0, 0.2, 0.04, stick_expo=0.65, stick_scale=0.65
         ),
         "precise": ControlProfile(
-            "precise", 0.35, 5.0, 0.08, 0.02, stick_expo=0.70, stick_scale=0.65
+            "precise", 0.35, 5.0, 0.08, 0.02, stick_expo=0.90, stick_scale=0.45
         ),
         "aggressive": ControlProfile(
-            "aggressive", 0.9, 3.0, 0.5, 0.06, stick_expo=0.15, stick_scale=1.0
+            "aggressive", 0.9, 3.0, 0.5, 0.06, stick_expo=0.35, stick_scale=0.85
         ),
     }
 
